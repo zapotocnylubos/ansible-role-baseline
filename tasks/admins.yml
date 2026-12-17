@@ -1,0 +1,66 @@
+---
+- name: Create the admins group
+  ansible.builtin.group:
+    name: baseline-admins
+    system: true
+
+- name: Create the admins
+  ansible.builtin.user:
+    name: "{{ item.name }}"
+    groups: baseline-admins
+    append: true
+    shell: /bin/bash
+    # No password: they log in with keys, and sudo asks for none. "*" is not a lock, so keys still work.
+    password: "*"
+    update_password: on_create
+    # Undo a removal, for someone added back.
+    expires: -1
+    password_lock: false
+  loop: "{{ baseline_admins }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Create the admins' SSH directories
+  ansible.builtin.file:
+    path: "~{{ item.name }}/.ssh"
+    state: directory
+    owner: "{{ item.name }}"
+    group: "{{ item.name }}"
+    mode: "0700"
+  loop: "{{ baseline_admins }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+# The whole file, so a key added by hand does not stay.
+- name: Install exactly the admins' keys
+  ansible.builtin.copy:
+    content: "{{ item['keys'] | join('\n') }}\n"
+    dest: "~{{ item.name }}/.ssh/authorized_keys"
+    owner: "{{ item.name }}"
+    group: "{{ item.name }}"
+    mode: "0600"
+  loop: "{{ baseline_admins }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Let the admins use sudo
+  ansible.builtin.template:
+    src: ssh/sudoers.j2
+    dest: /etc/sudoers.d/baseline-admins
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -cf %s
+
+- name: Find the members of the admins group
+  ansible.builtin.getent:
+    database: group
+    key: baseline-admins
+
+- name: Lock out the admins no longer listed
+  ansible.builtin.include_tasks: remove_admin.yml
+  loop: >-
+    {{ (ansible_facts.getent_group['baseline-admins'][2] | default('', true)).split(',')
+       | select | difference(_baseline_admin_names) }}
+  loop_control:
+    loop_var: baseline_former

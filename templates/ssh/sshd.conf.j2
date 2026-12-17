@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+# Named to sort first: sshd keeps the first value it reads for a setting, so these win over later drop-ins, such as
+# cloud-init's, and over the main sshd_config.
+Port {{ baseline_ssh_port }}
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthenticationMethods publickey
+AllowUsers {{ (_baseline_admin_names + baseline_ssh_users) | join(' ') }}
+MaxAuthTries 3
+X11Forwarding no
+# VERBOSE logs which key logged in, and whether a session is an interactive shell, which the login report reads.
+LogLevel VERBOSE

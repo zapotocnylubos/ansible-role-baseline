@@ -1,0 +1,64 @@
+---
+argument_specs:
+  main:
+    short_description: The setup every Debian server gets.
+    description:
+      - Named admins with exactly their SSH keys, sshd with keys only, an inbound firewall that also filters ports
+        Docker publishes, unattended security updates without reboots, UTC, time sync, a capped journal, and a report
+        of interactive logins for the monitoring.
+    options:
+      baseline_admins:
+        type: list
+        elements: dict
+        required: true
+        description:
+          - People who administer the host. Each gets a user, sudo without a password and exactly the listed keys.
+          - Someone dropped from the list loses keys and sudo, and is locked, with their sessions ended.
+        options:
+          name:
+            type: str
+            required: true
+            description: The user name.
+          keys:
+            type: list
+            elements: str
+            required: true
+            description: The person's public SSH keys.
+      baseline_ssh_port:
+        type: int
+        default: 22
+        description: The port sshd listens on.
+      baseline_ssh_from:
+        type: list
+        elements: str
+        default: []
+        description:
+          - Who may reach SSH, as addresses, networks or interface names. Empty means anywhere, refused on port 22.
+      baseline_ssh_users:
+        type: list
+        elements: str
+        default: []
+        description: Accounts other than the admins that log in with SSH, such as a backup store's.
+      baseline_firewall_open:
+        type: list
+        elements: dict
+        default: []
+        description:
+          - The ports the host opens, to its own services and to container ports it publishes alike.
+        options:
+          port:
+            type: raw
+            required: true
+            description: A port, or a range such as 9000-9100.
+          proto:
+            type: str
+            default: tcp
+            choices:
+              - tcp
+              - udp
+            description: The protocol.
+          from:
+            type: list
+            elements: str
+            default: []
+            description: Addresses, networks or interface names allowed in. Empty means anywhere.

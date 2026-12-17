@@ -1,0 +1,6 @@
+# {{ ansible_managed }}
+# The journal survives a reboot and is capped. The central log store keeps the history; this copy is what has not been
+# shipped yet, and what is read when the network is down.
+[Journal]
+Storage=persistent
+SystemMaxUse=1G

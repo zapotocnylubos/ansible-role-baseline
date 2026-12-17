@@ -1,0 +1,14 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Report interactive SSH logins to the monitoring agent
+
+[Service]
+Type=oneshot
+ExecStart={{ _baseline_lib }}/logins
+StateDirectory=baseline
+StateDirectoryMode=0700
+ProtectSystem=strict
+ReadWritePaths={{ _baseline_textfile_dir }}
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes

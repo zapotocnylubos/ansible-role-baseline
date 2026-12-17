@@ -1,0 +1,44 @@
+#!/bin/bash
+# {{ ansible_managed }}
+#
+# Reports interactive SSH logins for the monitoring agent's textfile collector: the time of each user's last one.
+# sshd logs at VERBOSE "Starting session: shell on pts/0 for alice ..." for an interactive login, and "command" or
+# "subsystem" for Ansible, scp and remote commands, which are not counted.
+set -euo pipefail
+export LC_ALL=C
+
+out={{ _baseline_textfile_dir }}/baseline-logins.prom
+state=/var/lib/baseline/logins.since
+
+declare -A last=()
+if [ -e "$out" ]; then
+  while read -r metric value; do
+    if [[ $metric =~ ^host_interactive_login_last_timestamp_seconds\{user=\"([^\"]+)\"\}$ ]]; then
+      last[${BASH_REMATCH[1]}]=$value
+    fi
+  done < "$out"
+fi
+
+# From where the last run stopped; the first run looks back 15 minutes, not through the whole journal. A login read
+# twice at the boundary changes nothing.
+now=$(date +%s)
+since=$((now - 900))
+[ -s "$state" ] && since=$(cat "$state")
+entries=$(journalctl --quiet --no-pager --output=short-unix --since="@$since" --until="@$now" \
+  --identifier=sshd --identifier=sshd-session)
+while read -r stamp _ _ rest; do
+  if [[ $rest =~ Starting\ session:\ shell\ on\ [^\ ]+\ for\ ([^\ ]+)\ from ]]; then
+    last[${BASH_REMATCH[1]}]=${stamp%.*}
+  fi
+done <<< "$entries"
+
+mkdir -p "$(dirname "$out")"
+{
+  echo "# HELP host_interactive_login_last_timestamp_seconds When a user last logged in to a shell over SSH."
+  echo "# TYPE host_interactive_login_last_timestamp_seconds gauge"
+  for user in "${!last[@]}"; do
+    echo "host_interactive_login_last_timestamp_seconds{user=\"$user\"} ${last[$user]}"
+  done | sort
+} > "$out.tmp"
+mv "$out.tmp" "$out"
+echo "$now" > "$state"

@@ -1,0 +1,39 @@
+---
+_baseline_lib: /usr/local/lib/baseline
+_baseline_textfile_dir: /var/lib/monitoring/textfile
+
+_baseline_name_pattern: '^[a-z_][a-z0-9_-]{0,31}$'
+_baseline_port_pattern: '^[0-9]{1,5}(-[0-9]{1,5})?$'
+
+_baseline_admin_names: "{{ baseline_admins | map(attribute='name') | list }}"
+
+# Sources that mean "anywhere", for the port 22 check.
+_baseline_anywhere:
+  - 0.0.0.0/0
+  - ::/0
+
+# SSH and the declared ports as one list of rules, each source split into IPv4 networks, IPv6 networks and interface
+# names: the firewall template writes one line per kind, since a packet comes from an address or through an interface.
+_baseline_rules: >-
+  {%- set rules = [] -%}
+  {%- for entry in [{'port': baseline_ssh_port, 'proto': 'tcp', 'from': baseline_ssh_from, 'name': 'SSH'}]
+       + baseline_firewall_open -%}
+  {%-   set sources = entry.from | default([]) -%}
+  {%-   set v4 = sources | select('match', '^[0-9.]+(/[0-9]+)?$') | list -%}
+  {%-   set v6 = sources | select('search', ':') | list -%}
+  {%-   set ifaces = sources | reject('match', '^[0-9.]+(/[0-9]+)?$') | reject('search', ':') | list -%}
+  {%-   set _ = rules.append({
+          'name': entry.name | default(''),
+          'port': entry.port | string,
+          'proto': entry.proto | default('tcp'),
+          'anywhere': sources | length == 0,
+          'v4': v4,
+          'v6': v6,
+          'ifaces': ifaces,
+          'ssh': entry.name | default('') == 'SSH',
+        }) -%}
+  {%- endfor -%}
+  {{ rules }}
+
+# Whether this run talks to the host over SSH; the firewall's commit-confirm only makes sense then.
+_baseline_over_ssh: "{{ (ansible_connection | default('ssh')) is search('ssh|paramiko') }}"

@@ -1,0 +1,63 @@
+---
+all:
+  vars:
+    container_cli: "{{ lookup('ansible.builtin.env', 'CONTAINER_CLI') | default('docker', true) }}"
+    helper_connection: "{{ lookup('ansible.builtin.env', 'HELPER_CONNECTION') | default('community.docker.docker', true) }}"
+    molecule_dir: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}"
+    molecule_network: baseline-test
+    molecule_subnet: 10.89.99.0/24
+    operator_ip: 10.89.99.10
+    stranger_ip: 10.89.99.20
+  children:
+    hosts_under_test:
+      vars:
+        # The first converge connects as root, the way a new cloud machine is reached; every run after it as an admin,
+        # since the first one turned root login off.
+        ansible_user: "{{ 'alice' if lookup('ansible.builtin.fileglob', molecule_dir ~ '/bootstrapped-' ~ inventory_hostname) else 'root' }}"
+        ansible_ssh_private_key_file: "{{ molecule_dir }}/id_alice"
+        ansible_ssh_common_args: >-
+          -o ProxyCommand="{{ container_cli }} exec -i baseline-operator nc %h %p"
+          -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no
+        baseline_admins:
+          - name: alice
+            keys:
+              - "{{ lookup('ansible.builtin.file', molecule_dir ~ '/id_alice.pub') }}"
+          - name: bob
+            keys:
+              - "{{ lookup('ansible.builtin.file', molecule_dir ~ '/id_bob.pub') }}"
+        baseline_ssh_from:
+          - "{{ operator_ip }}"
+        baseline_ssh_users:
+          - backup-store
+        baseline_firewall_open:
+          - port: 8080
+          - port: 7000-7001
+            from:
+              - "{{ operator_ip }}/32"
+          - port: 7002
+            proto: udp
+      hosts:
+        trixie:
+          ansible_host: 10.89.99.13
+          container_name: baseline-trixie
+          molecule_image: docker.io/library/debian:13
+          with_docker: "{{ lookup('ansible.builtin.env', 'MOLECULE_NO_DOCKER') | length == 0 }}"
+        bookworm:
+          ansible_host: 10.89.99.12
+          container_name: baseline-bookworm
+          molecule_image: docker.io/library/debian:12
+          with_docker: false
+    helpers:
+      vars:
+        ansible_connection: "{{ helper_connection }}"
+        ansible_host: "{{ container_name }}"
+        # Explicit, since a task delegated here from a host under test would otherwise run as that host's admin.
+        ansible_user: root
+        molecule_image: docker.io/library/debian:13
+      hosts:
+        operator:
+          container_name: baseline-operator
+          container_ip: 10.89.99.10
+        stranger:
+          container_name: baseline-stranger
+          container_ip: 10.89.99.20

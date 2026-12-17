@@ -1,0 +1,170 @@
+---
+- name: Make the test keys
+  hosts: operator
+  gather_facts: false
+  tasks:
+    - name: Generate a key for each person
+      delegate_to: localhost
+      ansible.builtin.command: ssh-keygen -q -t ed25519 -N "" -C {{ item }} -f {{ molecule_dir }}/id_{{ item }}
+      args:
+        creates: "{{ molecule_dir }}/id_{{ item }}"
+      loop:
+        # Admins.
+        - alice
+        - bob
+        # A former admin the role removes, the user a cloud image creates, the backup store, someone unknown.
+        - carol
+        - cloud
+        - backup
+        - stranger
+
+- name: Prepare the operator and the stranger
+  hosts: helpers
+  gather_facts: false
+  tasks:
+    - name: Install the SSH client and network tools
+      ansible.builtin.apt:
+        name:
+          - openssh-client
+          - netcat-openbsd
+          - curl
+        state: present
+
+    - name: Give each its key
+      ansible.builtin.copy:
+        src: "{{ molecule_dir }}/{{ item }}"
+        dest: "/root/.ssh/"
+        mode: "0600"
+      loop:
+        - id_alice
+        - id_bob
+        - id_carol
+        - id_cloud
+        - id_backup
+        - id_stranger
+
+- name: Prepare the hosts as a cloud image leaves them
+  hosts: hosts_under_test
+  gather_facts: false
+  vars:
+    ansible_connection: "{{ helper_connection }}"
+    ansible_host: "{{ container_name }}"
+    ansible_user: root
+  tasks:
+    - name: Install the SSH server
+      ansible.builtin.apt:
+        name: openssh-server
+        state: present
+
+    - name: Start sshd
+      ansible.builtin.systemd_service:
+        name: ssh.service
+        enabled: true
+        state: started
+
+    - name: Create the cloud image's user, the former admin and the backup store
+      ansible.builtin.user:
+        name: "{{ item }}"
+        shell: /bin/bash
+        password: "*"
+      loop:
+        - debian
+        - carol
+        - backup-store
+
+    - name: Create the users' SSH directories
+      ansible.builtin.file:
+        path: "~{{ item }}/.ssh"
+        state: directory
+        owner: "{{ item }}"
+        mode: "0700"
+      loop:
+        - root
+        - debian
+        - carol
+        - backup-store
+
+    # The key a provider puts on root, which the first apply connects with.
+    - name: Let root log in with a key
+      ansible.builtin.copy:
+        src: "{{ molecule_dir }}/id_alice.pub"
+        dest: /root/.ssh/authorized_keys
+        mode: "0600"
+
+    - name: Give them keys
+      ansible.builtin.copy:
+        content: "{{ item.prefix }}{{ lookup('ansible.builtin.file', molecule_dir ~ '/id_' ~ item.key ~ '.pub') }}\n"
+        dest: "~{{ item.user }}/.ssh/authorized_keys"
+        owner: "{{ item.user }}"
+        mode: "0600"
+      loop:
+        - user: debian
+          key: cloud
+          prefix: ""
+        - user: carol
+          key: carol
+          prefix: ""
+        # The backup role's store: a key that can only run one command.
+        - user: backup-store
+          key: backup
+          prefix: 'restrict,command="echo store-reached" '
+      loop_control:
+        label: "{{ item.user }}"
+
+    - name: Give the cloud image's user sudo, the way cloud-init does
+      ansible.builtin.copy:
+        content: "debian ALL=(ALL) NOPASSWD:ALL\n"
+        dest: /etc/sudoers.d/90-cloud-init-users
+        mode: "0440"
+
+    - name: Make carol an admin from an earlier apply
+      ansible.builtin.shell: getent group baseline-admins || groupadd --system baseline-admins; usermod -aG baseline-admins carol
+      changed_when: true
+
+    - name: Set another time zone, to be corrected
+      ansible.builtin.file:
+        src: /usr/share/zoneinfo/Europe/Prague
+        dest: /etc/localtime
+        state: link
+        force: true
+
+- name: Prepare Docker
+  hosts: hosts_under_test
+  gather_facts: false
+  vars:
+    ansible_connection: "{{ helper_connection }}"
+    ansible_host: "{{ container_name }}"
+    ansible_user: root
+  tasks:
+    - name: Run containers that publish ports
+      when: with_docker | bool
+      block:
+        - name: Install Docker and busybox
+          ansible.builtin.apt:
+            name:
+              - docker.io
+              - busybox-static
+            state: present
+
+        - name: Start Docker
+          ansible.builtin.systemd_service:
+            name: docker.service
+            state: started
+
+        # From the host's own busybox, so nothing is pulled from a registry.
+        - name: Build a busybox image
+          ansible.builtin.shell: |
+            set -eo pipefail
+            dir=$(mktemp -d)
+            cp /bin/busybox "$dir/busybox"
+            tar -C "$dir" -c . | docker import -c 'ENTRYPOINT ["/busybox"]' - local/busybox
+          args:
+            executable: /bin/bash
+          changed_when: true
+
+        - name: Publish 8080, which the firewall opens, and 8081, which it does not
+          ansible.builtin.command: docker run --detach --restart always --name web{{ item }} --publish {{ item }}:80 local/busybox httpd -f -p 80
+          loop:
+            - 8080
+            - 8081
+          changed_when: true

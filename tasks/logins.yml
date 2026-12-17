@@ -1,0 +1,28 @@
+---
+- name: Install the login report
+  ansible.builtin.template:
+    src: logins/logins.sh.j2
+    dest: "{{ _baseline_lib }}/logins"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the login report's units
+  ansible.builtin.template:
+    src: "logins/{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - baseline-logins.service
+    - baseline-logins.timer
+  register: baseline_logins_units
+
+- name: Run the login report every minute
+  ansible.builtin.systemd_service:
+    name: baseline-logins.timer
+    daemon_reload: "{{ baseline_logins_units is changed }}"
+    enabled: true
+    state: started
+  when: not ansible_check_mode

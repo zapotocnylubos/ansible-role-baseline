@@ -1,0 +1,101 @@
+---
+- name: Gather the facts the role needs
+  ansible.builtin.setup:
+    gather_subset:
+      - min
+  when: ansible_facts.distribution is not defined
+
+- name: Check the platform
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution == 'Debian'
+      - ansible_facts.distribution_major_version in ['12', '13']
+    fail_msg: "The role supports Debian 12 and 13, not {{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }}."
+    quiet: true
+
+- name: Check the admins
+  ansible.builtin.assert:
+    that:
+      - baseline_admins | length > 0
+      - baseline_admins | rejectattr('name', 'defined') | list | length == 0
+      - _baseline_admin_names | reject('match', _baseline_name_pattern) | list | length == 0
+      - _baseline_admin_names | unique | length == _baseline_admin_names | length
+      - baseline_admins | rejectattr('keys', 'defined') | list | length == 0
+      - baseline_admins | map(attribute='keys') | reject('iterable') | list | length == 0
+      - baseline_admins | map(attribute='keys') | select('string') | list | length == 0
+      - baseline_admins | map(attribute='keys') | map('length') | select('equalto', 0) | list | length == 0
+      - "'root' not in _baseline_admin_names"
+    fail_msg: >-
+      baseline_admins needs at least one person, each with a name (lowercase, not root) and a non-empty list of keys:
+      without them nobody could log in once root login is off.
+    quiet: true
+
+- name: Check the SSH settings
+  ansible.builtin.assert:
+    that:
+      - baseline_ssh_port | int > 0
+      - baseline_ssh_port | int < 65536
+      - baseline_ssh_from is not string
+      - baseline_ssh_users is not string
+      - baseline_ssh_users | reject('match', '^[a-z_][a-z0-9_.*?-]{0,31}$') | list | length == 0
+    fail_msg: "baseline_ssh_port must be a port, baseline_ssh_from and baseline_ssh_users lists."
+    quiet: true
+
+# SSH on port 22 open to the internet is scanned and attacked all day long.
+- name: Refuse SSH on port 22 from anywhere
+  ansible.builtin.assert:
+    that:
+      - >-
+        baseline_ssh_port | int != 22
+        or (baseline_ssh_from | length > 0 and baseline_ssh_from | select('in', _baseline_anywhere) | list | length == 0)
+      - >-
+        baseline_firewall_open | selectattr('port', 'equalto', 22) | rejectattr('from', 'defined') | list | length == 0
+        and baseline_firewall_open | selectattr('port', 'equalto', 22) | selectattr('from', 'defined')
+          | map(attribute='from') | select('in', [[]]) | list | length == 0
+    fail_msg: >-
+      SSH would be reachable on port 22 from anywhere. Limit who may reach it with baseline_ssh_from (a VPN interface,
+      your networks), or move it to another port with baseline_ssh_port.
+    quiet: true
+
+- name: Check the declared ports
+  ansible.builtin.assert:
+    that:
+      - baseline_firewall_open is not string
+      - item.port is defined
+      - item.port | string is match(_baseline_port_pattern)
+      - item.proto | default('tcp') in ['tcp', 'udp']
+      - item.from | default([]) is not string
+      - item.keys() | difference(['port', 'proto', 'from']) | length == 0
+    fail_msg: "Each entry of baseline_firewall_open needs a port (443 or 9000-9100), and may have proto (tcp, udp) and a from list: {{ item }}"
+    quiet: true
+  loop: "{{ baseline_firewall_open }}"
+  loop_control:
+    label: "{{ item.port | default('?') }}"
+
+- name: Look for another firewall # noqa: command-instead-of-module
+  ansible.builtin.command: systemctl is-active ufw.service firewalld.service
+  register: baseline_other_firewall
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Refuse to run beside another firewall
+  ansible.builtin.assert:
+    that:
+      - "'active' not in baseline_other_firewall.stdout_lines"
+    fail_msg: "ufw or firewalld is active; two firewalls would drop each other's traffic. Disable it first."
+    quiet: true
+
+- name: Look for SSH socket activation # noqa: command-instead-of-module
+  ansible.builtin.command: systemctl is-enabled ssh.socket
+  register: baseline_ssh_socket
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Refuse SSH socket activation
+  ansible.builtin.assert:
+    that:
+      - baseline_ssh_socket.stdout != 'enabled'
+    fail_msg: "ssh.socket is enabled, and socket activation ignores the port in sshd's configuration. Disable it and enable ssh.service."
+    quiet: true

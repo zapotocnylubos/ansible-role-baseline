@@ -1,0 +1,227 @@
+# Ansible role: baseline
+
+[![CI](https://github.com/zapotocnylubos/ansible-role-baseline/actions/workflows/ci.yml/badge.svg)](https://github.com/zapotocnylubos/ansible-role-baseline/actions/workflows/ci.yml)
+
+The setup every Debian server gets before anything runs on it. It covers who can log in, what the internet can
+reach, how updates arrive, and how a hand-made login gets noticed. It suits a homelab of three machines as well as a
+company's servers.
+
+## What you get
+
+- **Named admins, exactly their keys.** Each person gets their own user, sudo without a password, and exactly the
+  SSH keys listed for them. A key added by hand on the server does not survive the next apply. Removing someone
+  from the list takes away their keys and sudo, locks the account and ends their sessions. Root cannot log in, and
+  neither can a cloud image's default user.
+- **SSH with keys only**, reachable only from where you say: a VPN interface, your networks, or on a port other
+  than 22. The role refuses to leave port 22 open to the whole internet.
+- **Default-deny inbound firewall that covers Docker too.** Docker publishes container ports past an ordinary host
+  firewall, so a stray `5432:5432` would put a database on the internet. This role filters that path too, with the
+  same list of declared ports.
+  - It has its own nftables table and never touches Docker's rules (or a VPN's).
+  - It cannot lock you out. New rules applied over SSH roll themselves back after 90 seconds unless Ansible can
+    connect again through them.
+- **Security updates installed unattended, never a surprise reboot.** Services running replaced code restart on
+  their own. Docker and the kernel wait for a planned window, because restarting either one stops every container.
+- **Everything else a host needs:** UTC, time sync, a journal that survives reboots and is capped at 1 GB.
+- **Interactive logins are reported**: the time of each user's last shell login, in a metric for
+  [`zapotocnylubos.monitoring`](https://github.com/zapotocnylubos/ansible-role-monitoring). Ansible runs,
+  `scp` and remote commands do not count.
+- Five variables. Safe to run again. A run in check mode reports no change on a host nobody touched, so a scheduled
+  `--check` finds drift.
+
+The role leaves out the monitoring agent (that is the monitoring role), installing Docker, and VPNs.
+
+## Requirements
+
+- Debian 12 or 13.
+- No other firewall (ufw, firewalld) active.
+- `python3-apt` on the host for check mode. Debian's cloud images have it.
+
+## Install
+
+```yaml
+# requirements.yml
+roles:
+  - name: zapotocnylubos.baseline
+    src: git+https://github.com/zapotocnylubos/ansible-role-baseline.git
+    version: v1.0.0
+```
+
+The role needs no collection.
+
+## Quick start
+
+```yaml
+# group_vars/all.yml
+baseline_admins:
+  - name: alice
+    keys:
+      - ssh-ed25519 AAAA... alice@laptop
+  - name: bob
+    keys:
+      - ssh-ed25519 AAAA... bob@desktop
+baseline_ssh_from:
+  - wg0              # your VPN's interface, or networks: 192.168.1.0/24
+ansible_user: alice  # every run after the first
+```
+
+```yaml
+# host_vars/web.yml: what this host serves
+baseline_firewall_open:
+  - port: 443
+  - port: 80
+```
+
+```yaml
+# playbook.yml
+- name: Baseline
+  hosts: all
+  become: true
+  roles:
+    - zapotocnylubos.baseline
+```
+
+**The first run** on a new machine connects as whoever the provider set up, so run
+`ansible-playbook playbook.yml -e ansible_user=root` (or `debian`). That run creates the admins and turns root
+login off. It ends by telling you to connect as an admin from then on, which `ansible_user: alice` does.
+
+Firewall rules are tested before they are kept: over SSH, new rules are applied, Ansible connects again, and only
+then are they confirmed. If the new connection fails, the run fails and the host puts its previous rules back after
+90 seconds, on disk too. That covers a wrong address in `baseline_ssh_from`, a VPN that is not up yet, or a
+typo. sshd's own settings are checked with `sshd -t` before they are used.
+
+## Options
+
+| Variable                 | Default  | What it does                                                                        |
+| ------------------------ | -------- | ----------------------------------------------------------------------------------- |
+| `baseline_admins`        | required | People: `name` and `keys`. A user each, sudo without a password, exactly these keys.  |
+| `baseline_ssh_port`      | `22`     | The port sshd listens on.                                                           |
+| `baseline_ssh_from`      | `[]`     | Who may reach SSH: addresses, networks, interface names. Empty: anywhere.           |
+| `baseline_ssh_users`     | `[]`     | Other accounts that log in with SSH, such as a backup store's.                      |
+| `baseline_firewall_open` | `[]`     | The ports this host opens: `port` (`443`, `9000-9100`), `proto` (`tcp`), `from`.    |
+
+In a `from` list (and in `baseline_ssh_from`), an IPv4 or IPv6 address or network matches the source. Anything else
+is an interface name, matched even when the interface appears after boot, as a VPN's does.
+
+## Recipes
+
+**Docker hosts.** Declare each port a container publishes, the same way as a port of the host:
+
+```yaml
+baseline_firewall_open:
+  - port: 443          # the proxy
+  - port: 51820
+    proto: udp         # a WireGuard container
+```
+
+A published port missing from the list is dropped, from the internet and from the LAN alike. Containers still reach
+each other, including through a published port, over Docker's bridges (`docker0`, `br-*`). Traffic from a container
+to the host's own address counts as inbound like any other, so it reaches declared ports only.
+
+**Restrict a port to some sources.**
+
+```yaml
+baseline_firewall_open:
+  - port: 9100
+    from:
+      - wg0
+      - 10.0.0.0/8
+```
+
+**Move SSH to another port**, in two runs so that no run cuts its own connection:
+
+```yaml
+# 1. sshd moves; the old port stays open for this run, which still connects on it
+baseline_ssh_port: 2222
+baseline_firewall_open:
+  - port: 22
+    from:
+      - 192.168.1.0/24
+```
+
+```yaml
+# 2. connect on the new port and close the old one
+baseline_ssh_port: 2222
+ansible_port: 2222
+baseline_firewall_open: []
+```
+
+**With the backup role's store**, its clients log in as `backup-store`:
+
+```yaml
+# host_vars/backup.yml
+baseline_ssh_users:
+  - backup-store
+```
+
+The store's `backup_store_port` must be `baseline_ssh_port`, and its clients must be allowed by `baseline_ssh_from`.
+
+**With the monitoring role**, apply both. The agent pushes out, so it needs no open port. The center's ingest port
+needs one, for the agents' addresses:
+
+```yaml
+# host_vars/monitor.yml
+baseline_firewall_open:
+  - port: 8427
+    from:
+      - wg0
+```
+
+**Find drift.** Run the playbook with `--check` on a schedule. Any `changed` means someone changed the host by hand.
+
+## What it reports
+
+| Metric                                                | Labels | Meaning                                       |
+| ----------------------------------------------------- | ------ | --------------------------------------------- |
+| `host_interactive_login_last_timestamp_seconds`       | `user` | When the user last logged in to a shell over SSH |
+
+It is written to `/var/lib/monitoring/textfile/baseline-logins.prom` once a minute, for the monitoring agent's
+textfile collector. The agent already reports pending reboots, held packages, waiting upgrades and services
+running replaced code (that last one needs needrestart, which this role installs).
+
+## Good to know
+
+- **Docker's own upgrades** wait for you, whether they come from Debian (`docker.io`) or Docker's repository.
+  Upgrade them in a window: `apt-get install --only-upgrade docker-ce containerd.io`, or reboot for a new kernel.
+- **Container logs** are capped per service in each compose file (`logging.options.max-size`). This role does not
+  change Docker's daemon settings, since that would take effect only at Docker's next restart.
+- **Debian's `nftables.service`** is not used: stopping it flushes every table, Docker's too. The firewall is
+  `baseline-firewall.service`, and stopping it removes only its own table.
+- **Firewall log:** dropped inbound connections are logged to the kernel log as `baseline-drop:`, at most about one
+  per second. Accepted connections are not logged; web traffic is the proxy's to log.
+- **Bridges with a custom name** (Docker's `com.docker.network.bridge.name`) are not recognised as Docker's.
+  Containers on them reach a published port of another network only if it is declared.
+- **A cloud image's user** (such as `debian`) keeps its account and home, but it cannot log in with SSH, and the
+  sudo rule cloud-init gave it is removed.
+- **Interactive logins** are read from sshd's log, which the role sets to `VERBOSE`. That level also records which
+  key each login used.
+- **The way in when the network is down** is your provider's or hypervisor's console. The admins have no password,
+  so set a root password there, kept in your vault, if the console asks for one.
+
+## Development
+
+```sh
+bin/setup                   # the pinned tools in .venv, and the collections
+.venv/bin/yamllint .
+.venv/bin/ansible-lint
+.venv/bin/molecule test     # Debian 12 and 13 containers on Docker
+```
+
+Molecule boots Debian 12 and 13 containers with systemd, then reaches them over real SSH through an "operator"
+container, the way an admin would. The first converge connects as root, later runs connect as an admin. The tests
+cover:
+- logins that must be refused;
+- ports declared and not, from the operator and from a "stranger";
+- ports published by Docker;
+- a reboot;
+- the rollback of rules that lock Ansible out;
+- a drift check;
+- an SSH port move.
+
+To run it on rootless Podman, which cannot run Docker inside, use
+`CONTAINER_CLI=podman HELPER_CONNECTION=containers.podman.podman MOLECULE_NO_DOCKER=1`. CI runs the full set on every
+push.
+
+## License
+
+MIT

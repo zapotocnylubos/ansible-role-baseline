@@ -1,0 +1,65 @@
+#!/usr/sbin/nft -f
+# {{ ansible_managed }}
+#
+# The host's inbound firewall: one table of its own, replaced whole on each load. Other tables, such as Docker's, are
+# left alone, so loading this never drops a container's rules, and never flushes the ruleset.
+{% macro allow(rule, prefix) -%}
+{%   if rule.anywhere -%}
+    {{ prefix }} accept
+{%   endif -%}
+{%   if rule.ifaces -%}
+    iifname { {{ rule.ifaces | map('to_json') | join(', ') }} } {{ prefix }} accept
+{%   endif -%}
+{%   if rule.v4 -%}
+    ip saddr { {{ rule.v4 | join(', ') }} } {{ prefix }} accept
+{%   endif -%}
+{%   if rule.v6 -%}
+    ip6 saddr { {{ rule.v6 | join(', ') }} } {{ prefix }} accept
+{%   endif -%}
+{%- endmacro %}
+
+table inet baseline
+delete table inet baseline
+
+table inet baseline {
+  chain input {
+    type filter hook input priority filter; policy drop;
+
+    ct state established,related accept
+    ct state invalid drop
+    iif lo accept
+
+    # Ping, rate-limited, and the ICMP that IPv6 needs to work at all: neighbour discovery, multicast listeners, errors.
+    icmp type echo-request limit rate 10/second accept
+    icmpv6 type echo-request limit rate 10/second accept
+    icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } accept
+
+    # DHCP replies, for a host that gets its address that way.
+    udp sport 67 udp dport 68 accept
+    ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
+
+{% for rule in _baseline_rules %}
+    # {{ 'SSH' if rule.ssh else rule.proto ~ ' ' ~ rule.port }}
+{{ allow(rule, rule.proto ~ ' dport ' ~ rule.port) }}
+{% endfor %}
+    limit rate 1/second burst 10 packets log prefix "baseline-drop: " level info
+  }
+
+  # Ports Docker publishes are translated to a container's address before this hook, so they skip the input chain.
+  # Each new translated connection is checked here by the port it was sent to, against the same declared ports.
+  # Containers reaching each other through a published port come in on Docker's bridges and pass.
+  chain forward {
+    type filter hook forward priority filter - 1; policy accept;
+    ct state new ct status dnat jump published
+  }
+
+  chain published {
+    iifname "docker0" accept
+    iifname "br-*" accept
+{% for rule in _baseline_rules if not rule.ssh %}
+{{ allow(rule, 'meta l4proto ' ~ rule.proto ~ ' ct original proto-dst ' ~ rule.port) }}
+{% endfor %}
+    limit rate 1/second burst 10 packets log prefix "baseline-drop: " level info
+    drop
+  }
+}

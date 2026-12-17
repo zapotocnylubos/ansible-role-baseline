@@ -1,0 +1,22 @@
+---
+# Keys, sudo and the account go; the home stays, so a mistake is undone by adding the person back.
+- name: Remove the former admin's keys, {{ baseline_former }}
+  ansible.builtin.file:
+    path: "~{{ baseline_former }}/.ssh/authorized_keys"
+    state: absent
+
+- name: Remove from the admins group, {{ baseline_former }}
+  ansible.builtin.command: gpasswd --delete {{ baseline_former }} baseline-admins
+  changed_when: true
+
+- name: Lock and expire the account, {{ baseline_former }}
+  ansible.builtin.user:
+    name: "{{ baseline_former }}"
+    password_lock: true
+    expires: 1
+
+- name: End the sessions, {{ baseline_former }}
+  ansible.builtin.command: pkill --signal KILL --uid {{ baseline_former }}
+  register: baseline_former_kill
+  changed_when: baseline_former_kill.rc == 0
+  failed_when: baseline_former_kill.rc > 1

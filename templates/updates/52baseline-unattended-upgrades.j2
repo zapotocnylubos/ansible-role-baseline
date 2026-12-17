@@ -1,0 +1,19 @@
+// {{ ansible_managed }}
+// Security updates only, installed unattended, never followed by a reboot. Lists in apt's configuration add up across
+// files, so each list is cleared first: Debian's 50unattended-upgrades also allows point releases.
+#clear Unattended-Upgrade::Origins-Pattern;
+Unattended-Upgrade::Origins-Pattern {
+  "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+};
+
+// Upgrading Docker restarts every container, so Docker waits for a planned window. Entries are regular expressions
+// matched from the start of a package name: these also cover docker.io, docker-ce*, docker-*-plugin, containerd.io.
+#clear Unattended-Upgrade::Package-Blacklist;
+Unattended-Upgrade::Package-Blacklist {
+  "docker";
+  "containerd";
+  "runc";
+};
+
+// A new kernel is installed, and waits for a planned reboot; the host reports it as pending.
+Unattended-Upgrade::Automatic-Reboot "false";

@@ -1,0 +1,3 @@
+# {{ ansible_managed }}
+# The admins log in with keys only and have no password, so sudo cannot ask for one.
+%baseline-admins ALL=(ALL:ALL) NOPASSWD: ALL

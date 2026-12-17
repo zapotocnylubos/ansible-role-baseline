@@ -1,0 +1,43 @@
+#!/bin/bash
+# {{ ansible_managed }}
+#
+#   firewall apply     load firewall.nft.next, keeping the rules it replaces in firewall.nft.previous
+#   firewall rollback  go back to firewall.nft.previous, or to no firewall if there was none
+#
+# Ansible applies new rules over SSH with a rollback armed 90 seconds out, and cancels it once a fresh connection
+# gets through. Rules that lock Ansible out are undone, on disk too, so a reboot does not bring them back.
+set -euo pipefail
+cd /etc/baseline
+
+case "${1:-}" in
+  apply)
+    if [ -e firewall.nft ]; then
+      cp -p firewall.nft firewall.nft.previous
+    else
+      rm -f firewall.nft.previous
+    fi
+    cp -p firewall.nft.next firewall.nft
+    systemctl enable baseline-firewall.service
+    if systemctl is-active --quiet baseline-firewall.service; then
+      systemctl reload baseline-firewall.service
+    else
+      systemctl start baseline-firewall.service
+    fi
+    ;;
+  rollback)
+    if [ -e firewall.nft.previous ]; then
+      mv firewall.nft.previous firewall.nft
+      systemctl reload baseline-firewall.service
+      echo "firewall: new rules not confirmed, the previous rules are back" >&2
+    else
+      systemctl stop baseline-firewall.service
+      systemctl disable baseline-firewall.service
+      rm -f firewall.nft
+      echo "firewall: new rules not confirmed, the host has no firewall again" >&2
+    fi
+    ;;
+  *)
+    echo "usage: $0 apply|rollback" >&2
+    exit 2
+    ;;
+esac

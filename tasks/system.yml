@@ -1,0 +1,100 @@
+---
+- name: Install the packages
+  ansible.builtin.apt:
+    name:
+      - nftables
+      - openssh-server
+      - sudo
+      - unattended-upgrades
+      - needrestart
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Set the time zone to UTC
+  ansible.builtin.file:
+    src: /usr/share/zoneinfo/Etc/UTC
+    dest: /etc/localtime
+    state: link
+    force: true
+
+# Debian 13 dropped /etc/timezone; where an older system still has it, it must agree with /etc/localtime.
+- name: Look for /etc/timezone
+  ansible.builtin.stat:
+    path: /etc/timezone
+  register: baseline_timezone_file
+
+- name: Agree in /etc/timezone
+  ansible.builtin.copy:
+    content: "Etc/UTC\n"
+    dest: /etc/timezone
+    owner: root
+    group: root
+    mode: "0644"
+  when: baseline_timezone_file.stat.exists
+
+- name: Look for chrony
+  ansible.builtin.command: dpkg-query --show --showformat=${Status} chrony
+  register: baseline_chrony
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# chrony and timesyncd exclude each other; a host that chose chrony keeps it.
+- name: Install time sync
+  ansible.builtin.apt:
+    name: systemd-timesyncd
+    state: present
+  when: "'install ok installed' not in baseline_chrony.stdout"
+
+# In a container the host's clock is the machine's, and timesyncd skips itself.
+- name: Look for a container
+  ansible.builtin.command: systemd-detect-virt --container
+  register: baseline_container
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Run time sync
+  ansible.builtin.systemd_service:
+    name: systemd-timesyncd.service
+    enabled: true
+    state: "{{ 'started' if baseline_container.rc != 0 else omit }}"
+  when:
+    - "'install ok installed' not in baseline_chrony.stdout"
+    - not ansible_check_mode
+
+- name: Create the journald drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Keep and cap the journal
+  ansible.builtin.template:
+    src: system/journald.conf.j2
+    dest: /etc/systemd/journald.conf.d/baseline.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart journald
+
+- name: Create the role's directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - path: /etc/baseline
+      mode: "0755"
+    - path: "{{ _baseline_lib }}"
+      mode: "0755"
+    # The monitoring agent's textfile collector reads this; the role creates it when the agent is not there yet.
+    - path: "{{ _baseline_textfile_dir }}"
+      mode: "0755"
+  loop_control:
+    label: "{{ item.path }}"

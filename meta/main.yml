@@ -1,0 +1,22 @@
+---
+galaxy_info:
+  namespace: zapotocnylubos
+  role_name: baseline
+  author: Luboš Zápotočný
+  description: The setup every Debian server gets, with SSH keys for named admins, a firewall that also covers Docker, security updates and login reports.
+  license: MIT
+  min_ansible_version: "2.17"
+  platforms:
+    - name: Debian
+      versions:
+        - bookworm
+        - trixie
+  galaxy_tags:
+    - baseline
+    - hardening
+    - ssh
+    - firewall
+    - nftables
+    - docker
+    - updates
+dependencies: []

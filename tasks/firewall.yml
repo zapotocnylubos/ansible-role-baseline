@@ -1,0 +1,86 @@
+---
+- name: Install the firewall's unit and script
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - src: firewall/baseline-firewall.service.j2
+      dest: /etc/systemd/system/baseline-firewall.service
+      mode: "0644"
+    - src: firewall/firewall.sh.j2
+      dest: "{{ _baseline_lib }}/firewall"
+      mode: "0755"
+  loop_control:
+    label: "{{ item.dest }}"
+  register: baseline_firewall_files
+
+# Before the rules are applied below, which a handler at the end of the play would be too late for.
+- name: Reload systemd for the firewall # noqa: no-handler
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: baseline_firewall_files is changed
+
+- name: Write the firewall rules
+  ansible.builtin.template:
+    src: firewall/firewall.nft.j2
+    dest: /etc/baseline/firewall.nft.next
+    owner: root
+    group: root
+    mode: "0644"
+    validate: nft --check --file %s
+
+- name: Compare them with the rules in force
+  ansible.builtin.command: cmp --silent /etc/baseline/firewall.nft.next /etc/baseline/firewall.nft
+  register: baseline_firewall_cmp
+  changed_when: baseline_firewall_cmp.rc != 0
+  failed_when: false
+  check_mode: false
+
+# Over SSH, new rules are confirmed by a fresh connection, or rolled back 90 seconds later, so a mistake cannot lock
+# Ansible out of the host.
+- name: Apply the new rules
+  when:
+    - baseline_firewall_cmp.rc != 0
+    - not ansible_check_mode
+  block:
+    - name: Clear a rollback left from an earlier run # noqa: command-instead-of-module
+      ansible.builtin.shell: >-
+        systemctl stop baseline-firewall-rollback.timer baseline-firewall-rollback.service 2>/dev/null;
+        systemctl reset-failed baseline-firewall-rollback.timer baseline-firewall-rollback.service 2>/dev/null;
+        true
+      changed_when: false
+
+    - name: Arm the rollback
+      ansible.builtin.command: >-
+        systemd-run --unit=baseline-firewall-rollback --on-active=90 --timer-property=AccuracySec=1s
+        {{ _baseline_lib }}/firewall rollback
+      changed_when: true
+      when: _baseline_over_ssh | bool
+
+    - name: Load the rules
+      ansible.builtin.command: "{{ _baseline_lib }}/firewall apply"
+      changed_when: true
+
+    - name: Drop the connection to Ansible
+      ansible.builtin.meta: reset_connection
+      when: _baseline_over_ssh | bool
+
+    - name: Connect again through the new rules
+      ansible.builtin.wait_for_connection:
+        timeout: 30
+      when: _baseline_over_ssh | bool
+
+    - name: Disarm the rollback # noqa: command-instead-of-module
+      ansible.builtin.command: systemctl stop baseline-firewall-rollback.timer
+      changed_when: true
+      when: _baseline_over_ssh | bool
+
+- name: Load the firewall at boot
+  ansible.builtin.systemd_service:
+    name: baseline-firewall.service
+    enabled: true
+    state: started
+  when: not ansible_check_mode

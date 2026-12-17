@@ -1,0 +1,19 @@
+# {{ ansible_managed }}
+# Loads the host firewall before any network comes up. Stopping it removes only this firewall's own table; Debian's
+# nftables.service is not used, since stopping it flushes every table, Docker's too.
+[Unit]
+Description=Host firewall
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/baseline/firewall.nft
+ExecReload=/usr/sbin/nft -f /etc/baseline/firewall.nft
+ExecStop=/usr/sbin/nft delete table inet baseline
+
+[Install]
+WantedBy=sysinit.target

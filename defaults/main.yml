@@ -1,0 +1,27 @@
+---
+# People who administer this host: a user each, sudo without a password, and exactly these SSH keys. Required.
+#   - name: alice
+#     keys:
+#       - ssh-ed25519 AAAA... alice@laptop
+# Someone dropped from the list is locked out: keys removed, sudo removed, account locked, sessions ended.
+baseline_admins: []
+
+# The port sshd listens on.
+baseline_ssh_port: 22
+
+# Who may reach SSH: addresses or networks (192.168.1.0/24, 2001:db8::/32) and interface names (wg0). Empty means
+# anywhere, which the role refuses on port 22.
+baseline_ssh_from: []
+
+# Accounts other than the admins that log in with SSH, such as the backup role's backup-store.
+baseline_ssh_users: []
+
+# The ports this host opens, for its own services and for container ports it publishes alike. Everything else inbound
+# is dropped.
+#   - port: 443
+#   - port: 51820
+#     proto: udp
+#   - port: 9000-9100
+#     from:
+#       - 10.0.0.0/8
+baseline_firewall_open: []

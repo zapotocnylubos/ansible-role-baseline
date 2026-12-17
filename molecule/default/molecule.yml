@@ -1,0 +1,37 @@
+---
+# Debian 12 and 13 hosts, each a container booted with systemd, on a network of their own. Ansible reaches them over
+# real SSH through an "operator" container, as an admin would, so the firewall sees one known source; a "stranger"
+# container is a source the firewall does not know. Locally, CONTAINER_CLI=podman and
+# HELPER_CONNECTION=containers.podman.podman run the same scenario on Podman.
+ansible:
+  cfg:
+    defaults:
+      interpreter_python: /usr/bin/python3
+      host_key_checking: false
+    ssh_connection:
+      pipelining: true
+  executor:
+    backend: ansible-playbook
+    args:
+      ansible_playbook:
+        - --diff
+        - --inventory=${MOLECULE_SCENARIO_DIRECTORY}/inventory.yml
+  playbooks:
+    create: create.yml
+    prepare: prepare.yml
+    converge: converge.yml
+    verify: verify.yml
+    destroy: destroy.yml
+
+scenario:
+  name: default
+  test_sequence:
+    - destroy
+    - create
+    - prepare
+    # Check mode on a fresh host, before anything is installed.
+    - check
+    - converge
+    - idempotence
+    - verify
+    - destroy

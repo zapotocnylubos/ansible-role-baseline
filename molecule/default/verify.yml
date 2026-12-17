@@ -1,0 +1,415 @@
+---
+# Everything is tested from outside, the way an admin or an attacker meets the host: SSH from the operator and the
+# stranger containers, and Ansible itself over SSH for the runs that change the rules.
+
+- name: Verify the host's own state
+  hosts: hosts_under_test
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Read the time zone
+      ansible.builtin.command: readlink /etc/localtime
+      register: verify_tz
+      changed_when: false
+
+    - name: Read journald's settings
+      ansible.builtin.command: systemd-analyze cat-config systemd/journald.conf
+      register: verify_journald
+      changed_when: false
+
+    - name: Ask unattended-upgrades what it would do
+      ansible.builtin.command: unattended-upgrade --dry-run --debug
+      register: verify_uu
+      changed_when: false
+
+    - name: Read apt's merged configuration
+      ansible.builtin.command: apt-config dump Unattended-Upgrade
+      register: verify_apt
+      changed_when: false
+
+    - name: Run needrestart with the role's settings
+      ansible.builtin.command: needrestart -b -r l
+      register: verify_needrestart
+      changed_when: false
+
+    - name: Read the former admin's account
+      ansible.builtin.command: passwd --status carol
+      register: verify_carol
+      changed_when: false
+
+    - name: Read the admins group
+      ansible.builtin.getent:
+        database: group
+        key: baseline-admins
+
+    - name: Look for the files the role removes
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: verify_removed
+      loop:
+        - /root/.ssh/authorized_keys
+        - /etc/sudoers.d/90-cloud-init-users
+        - /home/carol/.ssh/authorized_keys
+
+    - name: Read the firewall's state # noqa: command-instead-of-module
+      ansible.builtin.command: systemctl is-enabled baseline-firewall.service baseline-logins.timer
+      register: verify_units
+      changed_when: false
+
+    - name: Read sshd's effective settings
+      ansible.builtin.command: sshd -T
+      register: verify_sshd
+      changed_when: false
+
+    - name: Check the host's state
+      ansible.builtin.assert:
+        that:
+          - verify_tz.stdout is search('Etc/UTC$')
+          - verify_journald.stdout is search('SystemMaxUse=1G')
+          - verify_journald.stdout is search('Storage=persistent')
+          # Security updates only: the point-release origin of Debian's own file is cleared.
+          - >-
+            (verify_uu.stderr ~ verify_uu.stdout)
+            is search('Allowed origins are: origin=Debian,codename=[a-z]+-security,label=Debian-Security\n')
+          - >-
+            (verify_uu.stderr ~ verify_uu.stdout) is search('Initial blacklist: docker containerd runc\n')
+          - verify_apt.stdout is search('Automatic-Reboot "false"')
+          - verify_apt.stdout is not search('label=Debian";')
+          - verify_carol.stdout.split()[1] == 'L'
+          - "'carol' not in ansible_facts.getent_group['baseline-admins'][2].split(',')"
+          - verify_removed.results | selectattr('stat.exists') | list | length == 0
+          - verify_units.stdout_lines == ['enabled', 'enabled']
+          - "'permitrootlogin no' in verify_sshd.stdout_lines"
+          - "'passwordauthentication no' in verify_sshd.stdout_lines"
+          - "'authenticationmethods publickey' in verify_sshd.stdout_lines"
+          - "'loglevel VERBOSE' in verify_sshd.stdout_lines"
+          - verify_sshd.stdout_lines | select('match', '^port ') | list == ['port 22']
+        quiet: true
+
+    - name: Listen on ports to probe, one declared for the operator only, one not declared
+      ansible.builtin.command: systemd-run --unit=probe-{{ item }} python3 -m http.server {{ item }}
+      loop:
+        - 7000
+        - 9999
+      changed_when: true
+
+- name: Verify SSH and the firewall from the operator
+  hosts: operator
+  gather_facts: false
+  vars:
+    ssh: ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5
+    targets: "{{ groups['hosts_under_test'] | map('extract', hostvars, 'ansible_host') | list }}"
+  tasks:
+    - name: Log in as each admin, and use sudo
+      ansible.builtin.command: "{{ ssh }} -i /root/.ssh/id_{{ item.1 }} {{ item.1 }}@{{ item.0 }} sudo -n true"
+      loop: "{{ targets | product(['alice', 'bob']) | list }}"
+      changed_when: false
+
+    - name: Try to log in as root, the former admin, the cloud image's user, and with an unknown key
+      ansible.builtin.command: "{{ ssh }} -i /root/.ssh/id_{{ item.1.key }} {{ item.1.user }}@{{ item.0 }} true"
+      loop: >-
+        {{ targets | product([
+             {'user': 'root', 'key': 'alice'},
+             {'user': 'carol', 'key': 'carol'},
+             {'user': 'debian', 'key': 'cloud'},
+             {'user': 'alice', 'key': 'stranger'},
+           ]) | list }}
+      register: verify_refused
+      changed_when: false
+      failed_when: verify_refused.rc != 255
+
+    - name: Try a password
+      ansible.builtin.command: >-
+        {{ ssh }} -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive
+        alice@{{ item }} true
+      loop: "{{ targets }}"
+      register: verify_password
+      changed_when: false
+      failed_when: verify_password.rc != 255 or 'Permission denied (publickey)' not in verify_password.stderr
+
+    # The backup role's store keeps working: listed in baseline_ssh_users, its key still runs its one command.
+    - name: Reach the backup store
+      ansible.builtin.command: "{{ ssh }} -i /root/.ssh/id_backup backup-store@{{ item }} anything"
+      loop: "{{ targets }}"
+      register: verify_store
+      changed_when: false
+      failed_when: verify_store.stdout != 'store-reached'
+
+    - name: Reach the port declared for the operator
+      ansible.builtin.command: nc -z -w 3 {{ item }} 7000
+      loop: "{{ targets }}"
+      changed_when: false
+
+    - name: Try the port not declared
+      ansible.builtin.command: nc -z -w 3 {{ item }} 9999
+      loop: "{{ targets }}"
+      register: verify_closed
+      changed_when: false
+      failed_when: verify_closed.rc == 0
+
+    # Ansible has connected as alice all along, and none of it was an interactive login.
+    - name: Run the login report
+      ansible.builtin.command: "{{ ssh }} -i /root/.ssh/id_bob bob@{{ item }} sudo systemctl start baseline-logins.service"
+      loop: "{{ targets }}"
+      changed_when: false
+
+    - name: Read the login report
+      ansible.builtin.command: "{{ ssh }} -i /root/.ssh/id_bob bob@{{ item }} cat /var/lib/monitoring/textfile/baseline-logins.prom"
+      loop: "{{ targets }}"
+      register: verify_logins_before
+      changed_when: false
+
+    - name: Log in to a shell as alice
+      ansible.builtin.shell: set -o pipefail; echo exit | {{ ssh }} -tt -i /root/.ssh/id_alice alice@{{ item }}
+      args:
+        executable: /bin/bash
+      loop: "{{ targets }}"
+      changed_when: false
+
+    - name: Run the login report again
+      ansible.builtin.command: "{{ ssh }} -i /root/.ssh/id_bob bob@{{ item }} sudo systemctl start baseline-logins.service"
+      loop: "{{ targets }}"
+      changed_when: false
+
+    - name: Read the login report again
+      ansible.builtin.command: "{{ ssh }} -i /root/.ssh/id_bob bob@{{ item }} cat /var/lib/monitoring/textfile/baseline-logins.prom"
+      loop: "{{ targets }}"
+      register: verify_logins_after
+      changed_when: false
+
+    - name: Check the login report
+      ansible.builtin.assert:
+        that:
+          - verify_logins_before.results | map(attribute='stdout') | select('search', 'user=') | list | length == 0
+          - verify_logins_after.results | map(attribute='stdout')
+              | select('search', 'host_interactive_login_last_timestamp_seconds\{user="alice"\} [0-9]{10}\n?$') | list | length == 2
+          - verify_logins_after.results | map(attribute='stdout') | select('search', 'bob') | list | length == 0
+        quiet: true
+
+- name: Verify the firewall from a stranger
+  hosts: stranger
+  gather_facts: false
+  vars:
+    targets: "{{ groups['hosts_under_test'] | map('extract', hostvars, 'ansible_host') | list }}"
+  tasks:
+    - name: Try SSH and the operator's port
+      ansible.builtin.command: nc -z -w 3 {{ item.0 }} {{ item.1 }}
+      loop: "{{ targets | product([22, 7000]) | list }}"
+      register: verify_stranger
+      changed_when: false
+      failed_when: verify_stranger.rc == 0
+
+- name: Verify Docker's published ports
+  hosts: trixie
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Test published ports
+      when: with_docker | bool
+      block:
+        - name: Reach the declared published port from the stranger
+          delegate_to: stranger
+          become: false
+          ansible.builtin.command: nc -z -w 3 {{ ansible_host }} 8080
+          changed_when: false
+
+        - name: Try the undeclared published port from the operator
+          delegate_to: operator
+          become: false
+          ansible.builtin.command: nc -z -w 3 {{ ansible_host }} 8081
+          register: verify_8081
+          changed_when: false
+          failed_when: verify_8081.rc == 0
+
+        - name: Reach the declared port from a container
+          ansible.builtin.command: docker run --rm local/busybox wget -q -O /dev/null -T 3 http://{{ ansible_host }}:8080/
+          register: verify_from_container
+          changed_when: false
+          failed_when: "'404' not in verify_from_container.stderr"
+
+        - name: Reload the firewall, then restart Docker # noqa: command-instead-of-module
+          ansible.builtin.shell: systemctl reload baseline-firewall.service && systemctl restart docker.service && sleep 3
+          changed_when: true
+
+        - name: Read the tables
+          ansible.builtin.command: nft list tables
+          register: verify_tables
+          changed_when: false
+
+        - name: Check that both firewalls are in place
+          ansible.builtin.assert:
+            that:
+              - "'table inet baseline' in verify_tables.stdout_lines"
+              - "'table ip nat' in verify_tables.stdout_lines"
+            quiet: true
+
+        - name: Reach the declared published port again
+          delegate_to: operator
+          become: false
+          ansible.builtin.command: nc -z -w 3 {{ ansible_host }} 8080
+          register: verify_8080_again
+          until: verify_8080_again.rc == 0
+          retries: 10
+          delay: 2
+          changed_when: false
+
+        - name: Try the undeclared one again
+          delegate_to: operator
+          become: false
+          ansible.builtin.command: nc -z -w 3 {{ ansible_host }} 8081
+          register: verify_8081_again
+          changed_when: false
+          failed_when: verify_8081_again.rc == 0
+
+    # Drops are logged to the kernel log, which a container sees only when the runner logs every network namespace.
+    - name: Read whether the kernel logs from containers
+      ansible.builtin.slurp:
+        src: /proc/sys/net/netfilter/nf_log_all_netns
+      register: verify_nf_log
+      failed_when: false
+
+    - name: Read the firewall's log
+      ansible.builtin.command: journalctl --dmesg --grep baseline-drop --no-pager --quiet
+      register: verify_drops
+      changed_when: false
+      failed_when: false
+      when: (verify_nf_log.content | default('MA==') | b64decode | trim) == '1'
+
+    - name: Check that drops are logged
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_drops.stdout is search('baseline-drop: .*DPT=9999')
+        quiet: true
+      when: verify_drops is not skipped
+
+- name: Verify the firewall after a reboot
+  hosts: trixie
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Restart the container
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command: "{{ container_cli }} restart {{ container_name }}"
+      changed_when: true
+
+    - name: Wait until it boots
+      ansible.builtin.wait_for_connection:
+        delay: 5
+        timeout: 120
+
+    - name: Read the firewall after the boot
+      ansible.builtin.command: nft list table inet baseline
+      register: verify_boot
+      changed_when: false
+
+    - name: Check that the firewall is back
+      ansible.builtin.assert:
+        that:
+          - verify_boot.stdout is search('ip saddr 10.89.99.10 tcp dport 22 accept')
+        quiet: true
+
+    - name: Reach the declared published port after the boot
+      delegate_to: operator
+      become: false
+      ansible.builtin.command: nc -z -w 3 {{ ansible_host }} 8080
+      register: verify_8080_boot
+      until: verify_8080_boot.rc == 0
+      retries: 15
+      delay: 2
+      changed_when: false
+      when: with_docker | bool
+
+- name: Verify drift detection, the rollback and an SSH port move
+  hosts: bookworm
+  gather_facts: false
+  # Molecule forces colour, which the nested runs' output is searched without.
+  environment:
+    ANSIBLE_FORCE_COLOR: "false"
+    ANSIBLE_NOCOLOR: "true"
+  vars:
+    playbook: >-
+      ansible-playbook --inventory {{ scenario }}/inventory.yml {{ scenario }}/converge.yml --limit {{ inventory_hostname }}
+    scenario: "{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}"
+  tasks:
+    # A check run that finds nothing to change is how drift is detected: a hand-made change would show here.
+    - name: Run the role in check mode
+      delegate_to: localhost
+      ansible.builtin.command: "{{ playbook }} --check"
+      register: verify_check
+      changed_when: false
+
+    - name: Check that it found no drift
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_check.stdout is search(inventory_hostname ~ ' +: ok=[0-9]+ +changed=0 ')
+        fail_msg: "{{ verify_check.stdout_lines[-40:] }}"
+        quiet: true
+
+    # Rules that let only the stranger reach SSH lock Ansible out; they must undo themselves.
+    - name: Apply rules that lock Ansible out
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ playbook }} --extra-vars '{"baseline_ssh_from": ["{{ stranger_ip }}"]}'
+      register: verify_lockout
+      changed_when: true
+      # It must fail where the fresh connection is tried, not anywhere earlier.
+      failed_when: >-
+        verify_lockout.rc == 0
+        or verify_lockout.stdout is not search('Connect again through the new rules')
+        or verify_lockout.stdout is search('Disarm the rollback')
+
+    - name: Wait for the rollback
+      ansible.builtin.wait_for_connection:
+        delay: 60
+        timeout: 120
+
+    - name: Read the rules in force after the rollback
+      become: true
+      ansible.builtin.command: nft list table inet baseline
+      register: verify_rolled_back
+      changed_when: false
+
+    - name: Read the rules file after the rollback
+      become: true
+      ansible.builtin.command: cat /etc/baseline/firewall.nft
+      register: verify_rolled_back_file
+      changed_when: false
+
+    - name: Check that the old rules are back, in force and on disk
+      ansible.builtin.assert:
+        that:
+          - verify_rolled_back.stdout is search('ip saddr 10.89.99.10 tcp dport 22 accept')
+          - verify_rolled_back.stdout is not search('10.89.99.20')
+          - verify_rolled_back_file.stdout is search('ip saddr \{ 10.89.99.10 \} tcp dport 22 accept')
+        quiet: true
+
+    # The README's recipe: first the new port, with the old one still open; then connect on the new port and close it.
+    - name: Move SSH to port 2222, keeping 22 open for this run
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ playbook }} --extra-vars '{"baseline_ssh_port": 2222, "baseline_firewall_open":
+        {{ (baseline_firewall_open + [{'port': 22, 'from': [operator_ip]}]) | to_json }}}'
+      changed_when: true
+
+    - name: Close port 22, connecting on 2222
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ playbook }} --extra-vars '{"baseline_ssh_port": 2222, "ansible_port": 2222}'
+      changed_when: true
+
+    - name: Log in on the new port
+      delegate_to: operator
+      ansible.builtin.command: >-
+        ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5
+        -i /root/.ssh/id_alice -p 2222 alice@{{ ansible_host }} true
+      changed_when: false
+
+    - name: Try the old port
+      delegate_to: operator
+      ansible.builtin.command: nc -z -w 3 {{ ansible_host }} 22
+      register: verify_old_port
+      changed_when: false
+      failed_when: verify_old_port.rc == 0

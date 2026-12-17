@@ -1,0 +1,23 @@
+---
+# The order keeps a first run, connected as root or a cloud image's user, able to finish: the admins exist before the
+# firewall is confirmed over a fresh connection, and sshd, which then refuses that user, changes last.
+- name: Check the settings
+  ansible.builtin.import_tasks: assert.yml
+
+- name: Set time and logs
+  ansible.builtin.import_tasks: system.yml
+
+- name: Install updates unattended
+  ansible.builtin.import_tasks: updates.yml
+
+- name: Manage the admins
+  ansible.builtin.import_tasks: admins.yml
+
+- name: Report interactive logins
+  ansible.builtin.import_tasks: logins.yml
+
+- name: Set up the firewall
+  ansible.builtin.import_tasks: firewall.yml
+
+- name: Harden sshd
+  ansible.builtin.import_tasks: ssh.yml

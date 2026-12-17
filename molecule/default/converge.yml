@@ -1,0 +1,18 @@
+---
+- name: Converge
+  hosts: hosts_under_test
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Apply the role
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+
+    - name: Connect as an admin from now on
+      delegate_to: localhost
+      become: false
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ molecule_dir }}/bootstrapped-{{ inventory_hostname }}"
+        mode: "0644"
+      when: not ansible_check_mode

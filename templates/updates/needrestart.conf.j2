@@ -1,0 +1,9 @@
+# {{ ansible_managed }}
+# Services still running replaced code restart on their own after an update, unattended ones included.
+$nrconf{restart} = 'a';
+# Docker and containerd wait for a planned window: restarting them restarts every container.
+$nrconf{override_rc}{qr(^docker)} = 0;
+$nrconf{override_rc}{qr(^containerd)} = 0;
+# A pending kernel or microcode is reported by the monitoring, not printed into apt's output.
+$nrconf{kernelhints} = 0;
+$nrconf{ucodehints} = 0;
