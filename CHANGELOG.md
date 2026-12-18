@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 (2026-12-18)
 
 - Named admins with exactly their SSH keys and sudo; removed admins locked out; root and a cloud image's user
   cannot log in.
