@@ -45,7 +45,7 @@ The role leaves out the monitoring agent (that is the monitoring role), installi
 roles:
   - name: zapotocnylubos.baseline
     src: git+https://github.com/zapotocnylubos/ansible-role-baseline.git
-    version: v1.0.0
+    version: v1.0.1
 ```
 
 The role needs no collection.
@@ -172,6 +172,9 @@ baseline_firewall_open:
       - wg0
 ```
 
+**With the pangolin role**, declare the ports it publishes: 80 and 443, 51820/udp and 21820/udp, and any raw
+resource ports. Its README lists them.
+
 **Find drift.** Run the playbook with `--check` on a schedule. Any `changed` means someone changed the host by hand.
 
 ## What it reports
@@ -181,7 +184,8 @@ baseline_firewall_open:
 | `host_interactive_login_last_timestamp_seconds`       | `user` | When the user last logged in to a shell over SSH |
 
 It is written to `/var/lib/monitoring/textfile/baseline-logins.prom` once a minute, for the monitoring agent's
-textfile collector. The agent already reports pending reboots, held packages, waiting upgrades and services
+textfile collector. The monitoring role (v1.1.0 and later) raises InteractiveLogin from it, an info alert, for 15
+minutes after each login. The agent already reports pending reboots, held packages, waiting upgrades and services
 running replaced code (that last one needs needrestart, which this role installs).
 
 ## Good to know

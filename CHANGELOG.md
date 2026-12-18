@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1 (2026-12-18)
+
+- Docs: the monitoring role's InteractiveLogin alert, and the ports to declare for the pangolin role.
+
 ## 1.0.0 (2026-12-18)
 
 - Named admins with exactly their SSH keys and sudo; removed admins locked out; root and a cloud image's user
