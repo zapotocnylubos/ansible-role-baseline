@@ -29,7 +29,8 @@ reach, how updates arrive, and how a hand-made login gets noticed. From one serv
   on one somebody did, down to a stopped firewall or an sshd still running an old configuration: a scheduled
   `--check` finds drift.
 
-The role leaves out the monitoring agent (that is the monitoring role), installing Docker, and VPNs.
+The role leaves out the monitoring agent (that is the monitoring role), installing Docker, and the VPN (that is
+[`zapotocnylubos.headscale`](https://github.com/zapotocnylubos/ansible-role-headscale), whose interface is `tailscale0`).
 
 ## Requirements
 
@@ -44,7 +45,7 @@ The role leaves out the monitoring agent (that is the monitoring role), installi
 roles:
   - name: zapotocnylubos.baseline
     src: git+https://github.com/zapotocnylubos/ansible-role-baseline.git
-    version: v1.0.3
+    version: v1.0.4
 ```
 
 The role needs no collection.
@@ -61,7 +62,7 @@ baseline_admins:
     keys:
       - ssh-ed25519 AAAA... bob@desktop
 baseline_ssh_from:
-  - wg0              # your VPN's interface, or networks: 192.168.1.0/24
+  - tailscale0       # your VPN's interface, or networks: 192.168.1.0/24
 ansible_user: alice  # every run after the first
 ```
 
@@ -104,7 +105,7 @@ typo. sshd's own settings are checked with `sshd -t` before they are used.
 | `baseline_firewall_open` | `[]`     | The ports this host opens: `port` (`443`, `9000-9100`), `proto` (`tcp`), `from`.    |
 
 In a `from` list (and in `baseline_ssh_from`), an IPv4 or IPv6 address or network matches the source, and an
-interface name (`wg0`, `eth0.100`, `br-*`) matches where traffic comes in, even an interface that appears after boot,
+interface name (`tailscale0`, `eth0.100`, `br-*`) matches where traffic comes in, even an interface that appears after boot,
 as a VPN's does. Anything else, such as a host name, is refused.
 
 ## Recipes
@@ -128,9 +129,12 @@ to the host's own address counts as inbound like any other, so it reaches declar
 baseline_firewall_open:
   - port: 9100
     from:
-      - wg0
+      - tailscale0
       - 10.0.0.0/8
 ```
+
+**Narrow SSH to the VPN** with [`zapotocnylubos.headscale`](https://github.com/zapotocnylubos/ansible-role-headscale): join the network first, switch `ansible_host` to each host's address in it,
+then set `baseline_ssh_from: [tailscale0]`. Its README has the steps, and the way in when the network is down.
 
 **Move SSH to another port**, in two runs so that no run cuts its own connection:
 
@@ -168,7 +172,7 @@ needs one, for the agents' addresses:
 baseline_firewall_open:
   - port: 8427
     from:
-      - wg0
+      - tailscale0
 ```
 
 **With the pangolin role**, declare the ports it publishes: 80 and 443, 51820/udp and 21820/udp, and any raw

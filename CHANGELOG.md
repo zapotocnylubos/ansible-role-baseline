@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.4 (2026-12-18)
+
+- Docs: the VPN examples use the headscale role's `tailscale0`, with the order of steps to narrow SSH to it.
+
 ## 1.0.3 (2026-12-18)
 
 - Docs: one wording for the size of a setup, from one server to a fleet.
