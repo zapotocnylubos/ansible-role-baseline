@@ -41,17 +41,26 @@
     fail_msg: "baseline_ssh_port must be a port, baseline_ssh_from and baseline_ssh_users lists."
     quiet: true
 
-# SSH on port 22 open to the internet is scanned and attacked all day long.
+- name: Check the sources
+  ansible.builtin.assert:
+    that:
+      - (baseline_ssh_from + baseline_firewall_open | map(attribute='from', default=[]) | flatten)
+          | reject('match', _baseline_source_pattern) | list | length == 0
+    fail_msg: >-
+      Each source must be an address, a network or an interface name, not
+      {{ (baseline_ssh_from + baseline_firewall_open | map(attribute='from', default=[]) | flatten)
+         | reject('match', _baseline_source_pattern) | list | join(', ') }}.
+    quiet: true
+
+# SSH on port 22 open to the internet is scanned and attacked all day long. Anything that would open TCP 22 to
+# anywhere is refused: SSH itself, or a declared entry or range that covers 22.
 - name: Refuse SSH on port 22 from anywhere
   ansible.builtin.assert:
     that:
       - >-
         baseline_ssh_port | int != 22
         or (baseline_ssh_from | length > 0 and baseline_ssh_from | select('in', _baseline_anywhere) | list | length == 0)
-      - >-
-        baseline_firewall_open | selectattr('port', 'equalto', 22) | rejectattr('from', 'defined') | list | length == 0
-        and baseline_firewall_open | selectattr('port', 'equalto', 22) | selectattr('from', 'defined')
-          | map(attribute='from') | select('in', [[]]) | list | length == 0
+      - _baseline_open_to_anywhere_22 | length == 0
     fail_msg: >-
       SSH would be reachable on port 22 from anywhere. Limit who may reach it with baseline_ssh_from (a VPN interface,
       your networks), or move it to another port with baseline_ssh_port.

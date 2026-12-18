@@ -42,41 +42,10 @@
 # Over SSH, new rules are confirmed by a fresh connection, or rolled back 90 seconds later, so a mistake cannot lock
 # Ansible out of the host.
 - name: Apply the new rules
+  ansible.builtin.include_tasks: firewall_apply.yml
   when:
     - baseline_firewall_cmp.rc != 0
     - not ansible_check_mode
-  block:
-    - name: Clear a rollback left from an earlier run # noqa: command-instead-of-module
-      ansible.builtin.shell: >-
-        systemctl stop baseline-firewall-rollback.timer baseline-firewall-rollback.service 2>/dev/null;
-        systemctl reset-failed baseline-firewall-rollback.timer baseline-firewall-rollback.service 2>/dev/null;
-        true
-      changed_when: false
-
-    - name: Arm the rollback
-      ansible.builtin.command: >-
-        systemd-run --unit=baseline-firewall-rollback --on-active=90 --timer-property=AccuracySec=1s
-        {{ _baseline_lib }}/firewall rollback
-      changed_when: true
-      when: _baseline_over_ssh | bool
-
-    - name: Load the rules
-      ansible.builtin.command: "{{ _baseline_lib }}/firewall apply"
-      changed_when: true
-
-    - name: Drop the connection to Ansible
-      ansible.builtin.meta: reset_connection
-      when: _baseline_over_ssh | bool
-
-    - name: Connect again through the new rules
-      ansible.builtin.wait_for_connection:
-        timeout: 30
-      when: _baseline_over_ssh | bool
-
-    - name: Disarm the rollback # noqa: command-instead-of-module
-      ansible.builtin.command: systemctl stop baseline-firewall-rollback.timer
-      changed_when: true
-      when: _baseline_over_ssh | bool
 
 - name: Load the firewall at boot
   ansible.builtin.systemd_service:
@@ -84,3 +53,19 @@
     enabled: true
     state: started
   when: not ansible_check_mode
+
+# A firewall stopped or deleted by hand is drift: the service counts as started while its table is gone.
+- name: Check that the firewall is loaded
+  ansible.builtin.command: nft list table inet baseline
+  register: baseline_firewall_loaded
+  changed_when: baseline_firewall_loaded.rc != 0
+  failed_when: false
+  check_mode: false
+
+- name: Load the firewall again
+  ansible.builtin.systemd_service:
+    name: baseline-firewall.service
+    state: restarted
+  when:
+    - baseline_firewall_loaded.rc != 0
+    - not ansible_check_mode

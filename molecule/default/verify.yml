@@ -83,6 +83,7 @@
           - "'passwordauthentication no' in verify_sshd.stdout_lines"
           - "'authenticationmethods publickey' in verify_sshd.stdout_lines"
           - "'loglevel VERBOSE' in verify_sshd.stdout_lines"
+          - "'authorizedkeysfile .ssh/authorized_keys' in verify_sshd.stdout_lines"
           - verify_sshd.stdout_lines | select('match', '^port ') | list == ['port 22']
         quiet: true
 
@@ -208,15 +209,15 @@
       when: with_docker | bool
       block:
         - name: Reach the declared published port from the stranger
-          delegate_to: stranger
+          delegate_to: localhost
           become: false
-          ansible.builtin.command: nc -z -w 3 {{ ansible_host }} 8080
+          ansible.builtin.command: "{{ container_cli }} exec baseline-stranger nc -z -w 3 {{ ansible_host }} 8080"
           changed_when: false
 
         - name: Try the undeclared published port from the operator
-          delegate_to: operator
+          delegate_to: localhost
           become: false
-          ansible.builtin.command: nc -z -w 3 {{ ansible_host }} 8081
+          ansible.builtin.command: "{{ container_cli }} exec baseline-operator nc -z -w 3 {{ ansible_host }} 8081"
           register: verify_8081
           changed_when: false
           failed_when: verify_8081.rc == 0
@@ -244,9 +245,9 @@
             quiet: true
 
         - name: Reach the declared published port again
-          delegate_to: operator
+          delegate_to: localhost
           become: false
-          ansible.builtin.command: nc -z -w 3 {{ ansible_host }} 8080
+          ansible.builtin.command: "{{ container_cli }} exec baseline-operator nc -z -w 3 {{ ansible_host }} 8080"
           register: verify_8080_again
           until: verify_8080_again.rc == 0
           retries: 10
@@ -254,9 +255,9 @@
           changed_when: false
 
         - name: Try the undeclared one again
-          delegate_to: operator
+          delegate_to: localhost
           become: false
-          ansible.builtin.command: nc -z -w 3 {{ ansible_host }} 8081
+          ansible.builtin.command: "{{ container_cli }} exec baseline-operator nc -z -w 3 {{ ansible_host }} 8081"
           register: verify_8081_again
           changed_when: false
           failed_when: verify_8081_again.rc == 0
@@ -311,9 +312,9 @@
         quiet: true
 
     - name: Reach the declared published port after the boot
-      delegate_to: operator
+      delegate_to: localhost
       become: false
-      ansible.builtin.command: nc -z -w 3 {{ ansible_host }} 8080
+      ansible.builtin.command: "{{ container_cli }} exec baseline-operator nc -z -w 3 {{ ansible_host }} 8080"
       register: verify_8080_boot
       until: verify_8080_boot.rc == 0
       retries: 15
@@ -347,6 +348,71 @@
             verify_check.stdout is search(inventory_hostname ~ ' +: ok=[0-9]+ +changed=0 ')
         fail_msg: "{{ verify_check.stdout_lines[-40:] }}"
         quiet: true
+
+    - name: Stop the firewall by hand
+      become: true
+      ansible.builtin.systemd_service:
+        name: baseline-firewall.service
+        state: stopped
+
+    - name: Run the role in check mode again
+      delegate_to: localhost
+      ansible.builtin.command: "{{ playbook }} --check"
+      register: verify_check_stopped
+      changed_when: false
+
+    - name: Check that the stopped firewall shows as drift
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_check_stopped.stdout is search(inventory_hostname ~ ' +: ok=[0-9]+ +changed=[1-9]')
+        fail_msg: "{{ verify_check_stopped.stdout_lines[-40:] }}"
+        quiet: true
+
+    # A first apply that locks Ansible out leaves the host with no firewall again, rather than with the bad rules.
+    - name: Take the firewall away, as before a first apply # noqa: command-instead-of-module
+      become: true
+      ansible.builtin.shell: >-
+        systemctl disable baseline-firewall.service &&
+        rm -f /etc/baseline/firewall.nft /etc/baseline/firewall.nft.previous
+      changed_when: true
+
+    - name: Apply first rules that lock Ansible out
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ playbook }} --extra-vars '{"baseline_ssh_from": ["{{ stranger_ip }}"]}'
+      register: verify_first_lockout
+      changed_when: true
+      failed_when: >-
+        verify_first_lockout.rc == 0
+        or verify_first_lockout.stdout is not search('Connect again through the new rules')
+
+    - name: Wait for the first rollback
+      ansible.builtin.wait_for_connection:
+        delay: 60
+        timeout: 120
+
+    - name: Read the firewall after the first rollback # noqa: command-instead-of-module
+      become: true
+      ansible.builtin.shell: >-
+        systemctl is-active baseline-firewall.service; systemctl is-enabled baseline-firewall.service;
+        test -e /etc/baseline/firewall.nft && echo file || echo no-file;
+        nft list table inet baseline >/dev/null 2>&1 && echo table || echo no-table
+      register: verify_first_rollback
+      changed_when: false
+      failed_when: false
+
+    - name: Check that the host has no firewall again
+      ansible.builtin.assert:
+        that:
+          - verify_first_rollback.stdout_lines == ['inactive', 'disabled', 'no-file', 'no-table']
+        fail_msg: "{{ verify_first_rollback.stdout_lines }}"
+        quiet: true
+
+    - name: Apply the rules again
+      delegate_to: localhost
+      ansible.builtin.command: "{{ playbook }}"
+      changed_when: true
 
     # Rules that let only the stranger reach SSH lock Ansible out; they must undo themselves.
     - name: Apply rules that lock Ansible out
@@ -401,15 +467,17 @@
       changed_when: true
 
     - name: Log in on the new port
-      delegate_to: operator
+      delegate_to: localhost
+      become: false
       ansible.builtin.command: >-
-        ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5
+        {{ container_cli }} exec baseline-operator ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5
         -i /root/.ssh/id_alice -p 2222 alice@{{ ansible_host }} true
       changed_when: false
 
     - name: Try the old port
-      delegate_to: operator
-      ansible.builtin.command: nc -z -w 3 {{ ansible_host }} 22
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command: "{{ container_cli }} exec baseline-operator nc -z -w 3 {{ ansible_host }} 22"
       register: verify_old_port
       changed_when: false
       failed_when: verify_old_port.rc == 0

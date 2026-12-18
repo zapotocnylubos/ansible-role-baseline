@@ -1,5 +1,7 @@
 ---
-- name: Converge
+# The README's first steps: a run connected as root or the cloud image's user, then the first run as an admin, which
+# also removes what the cloud image left. Every later run, such as the idempotence check, connects as an admin.
+- name: Converge as the provider left the host
   hosts: hosts_under_test
   become: true
   gather_facts: false
@@ -15,4 +17,14 @@
         content: ""
         dest: "{{ molecule_dir }}/bootstrapped-{{ inventory_hostname }}"
         mode: "0644"
+      when: not ansible_check_mode
+
+- name: Converge as an admin
+  hosts: hosts_under_test
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Apply the role
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
       when: not ansible_check_mode

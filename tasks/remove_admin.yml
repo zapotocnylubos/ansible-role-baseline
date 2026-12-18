@@ -1,9 +1,21 @@
 ---
+# Someone listed in the group without an account of their own is only taken out of the group.
+- name: Look up the former admin, {{ baseline_former }}
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ baseline_former }}"
+    fail_key: false
+
+- name: Note whether the former admin has an account, {{ baseline_former }}
+  ansible.builtin.set_fact:
+    baseline_former_exists: "{{ (ansible_facts.getent_passwd | default({}))[baseline_former] | default(none) is not none }}"
+
 # Keys, sudo and the account go; the home stays, so a mistake is undone by adding the person back.
 - name: Remove the former admin's keys, {{ baseline_former }}
   ansible.builtin.file:
     path: "~{{ baseline_former }}/.ssh/authorized_keys"
     state: absent
+  when: baseline_former_exists | bool
 
 - name: Remove from the admins group, {{ baseline_former }}
   ansible.builtin.command: gpasswd --delete {{ baseline_former }} baseline-admins
@@ -14,9 +26,14 @@
     name: "{{ baseline_former }}"
     password_lock: true
     expires: 1
+  when: baseline_former_exists | bool
 
 - name: End the sessions, {{ baseline_former }}
   ansible.builtin.command: pkill --signal KILL --uid {{ baseline_former }}
   register: baseline_former_kill
   changed_when: baseline_former_kill.rc == 0
   failed_when: baseline_former_kill.rc > 1
+  # Not the sessions of this very run: it ends at the next connection anyway, since sshd no longer lets them in.
+  when:
+    - baseline_former_exists | bool
+    - baseline_former != _baseline_connected_as

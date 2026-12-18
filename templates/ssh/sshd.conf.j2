@@ -6,6 +6,8 @@ PermitRootLogin no
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 AuthenticationMethods publickey
+# Only the file the role writes: sshd also reads authorized_keys2 by default, where a key added by hand would stay.
+AuthorizedKeysFile .ssh/authorized_keys
 AllowUsers {{ (_baseline_admin_names + baseline_ssh_users) | join(' ') }}
 MaxAuthTries 3
 X11Forwarding no

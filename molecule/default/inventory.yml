@@ -11,10 +11,11 @@ all:
   children:
     hosts_under_test:
       vars:
-        # The first converge connects as root, the way a new cloud machine is reached; every run after it as an admin,
-        # since the first one turned root login off.
-        ansible_user: "{{ 'alice' if lookup('ansible.builtin.fileglob', molecule_dir ~ '/bootstrapped-' ~ inventory_hostname) else 'root' }}"
-        ansible_ssh_private_key_file: "{{ molecule_dir }}/id_alice"
+        # The first run connects the way a new cloud machine is reached, as root or the image's user; every run after it
+        # as an admin, since the first one shut those out.
+        molecule_bootstrapped: "{{ lookup('ansible.builtin.fileglob', molecule_dir ~ '/bootstrapped-' ~ inventory_hostname) | length > 0 }}"
+        ansible_user: "{{ 'alice' if molecule_bootstrapped else bootstrap_user }}"
+        ansible_ssh_private_key_file: "{{ molecule_dir }}/id_{{ 'alice' if molecule_bootstrapped else bootstrap_key }}"
         ansible_ssh_common_args: >-
           -o ProxyCommand="{{ container_cli }} exec -i baseline-operator nc %h %p"
           -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no
@@ -40,11 +41,16 @@ all:
         trixie:
           ansible_host: 10.89.99.13
           container_name: baseline-trixie
+          bootstrap_user: root
+          bootstrap_key: alice
           molecule_image: docker.io/library/debian:13
           with_docker: "{{ lookup('ansible.builtin.env', 'MOLECULE_NO_DOCKER') | length == 0 }}"
         bookworm:
           ansible_host: 10.89.99.12
           container_name: baseline-bookworm
+          # Through the user and the sudo rule cloud-init leaves.
+          bootstrap_user: debian
+          bootstrap_key: cloud
           molecule_image: docker.io/library/debian:12
           with_docker: false
     helpers:

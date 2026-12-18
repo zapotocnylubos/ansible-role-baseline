@@ -30,7 +30,7 @@ case "${1:-}" in
       systemctl reload baseline-firewall.service
       echo "firewall: new rules not confirmed, the previous rules are back" >&2
     else
-      systemctl stop baseline-firewall.service
+      systemctl stop baseline-firewall.service || nft delete table inet baseline 2>/dev/null || true
       systemctl disable baseline-firewall.service
       rm -f firewall.nft
       echo "firewall: new rules not confirmed, the host has no firewall again" >&2

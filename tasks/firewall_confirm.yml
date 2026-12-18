@@ -1,0 +1,26 @@
+---
+- name: Drop the connection to Ansible
+  ansible.builtin.meta: reset_connection
+
+- name: Connect again through the new rules
+  ansible.builtin.wait_for_connection:
+    timeout: 30
+
+- name: Disarm the rollback # noqa: command-instead-of-module
+  ansible.builtin.command: systemctl stop baseline-firewall-rollback.timer
+  changed_when: true
+
+# On a large inventory the 90 seconds can pass before Ansible gets back to this host; the rules are then rolled back
+# although they work, and the run must not look green.
+- name: Check that the rollback did not run first
+  ansible.builtin.command: cmp --silent /etc/baseline/firewall.nft.next /etc/baseline/firewall.nft
+  changed_when: false
+  failed_when: false
+  register: baseline_firewall_confirmed
+
+- name: Fail when the rules were rolled back
+  ansible.builtin.fail:
+    msg: >-
+      The new firewall rules worked but were rolled back: more than 90 seconds passed between loading them and
+      confirming them. Run again with fewer hosts at once (--forks, serial).
+  when: baseline_firewall_confirmed.rc != 0

@@ -26,7 +26,8 @@ company's servers.
 - **Interactive logins are reported**: the time of each user's last shell login, in a metric for
   [`zapotocnylubos.monitoring`](https://github.com/zapotocnylubos/ansible-role-monitoring). Ansible runs,
   `scp` and remote commands do not count.
-- Five variables. Safe to run again. A run in check mode reports no change on a host nobody touched, so a scheduled
+- Five variables. Safe to run again. A run in check mode reports no change on a host nobody touched, and a change
+  on one somebody did, down to a stopped firewall or an sshd still running an old configuration: a scheduled
   `--check` finds drift.
 
 The role leaves out the monitoring agent (that is the monitoring role), installing Docker, and VPNs.
@@ -83,11 +84,14 @@ baseline_firewall_open:
 
 **The first run** on a new machine connects as whoever the provider set up, so run
 `ansible-playbook playbook.yml -e ansible_user=root` (or `debian`). That run creates the admins and turns root
-login off. It ends by telling you to connect as an admin from then on, which `ansible_user: alice` does.
+login off. It ends by telling you to connect as an admin from then on, which `ansible_user: alice` does. The first
+run as an admin also removes root's keys and the sudo rule cloud-init gave the image's user, which the first run
+still needed itself.
 
 Firewall rules are tested before they are kept: over SSH, new rules are applied, Ansible connects again, and only
 then are they confirmed. If the new connection fails, the run fails and the host puts its previous rules back after
-90 seconds, on disk too. That covers a wrong address in `baseline_ssh_from`, a VPN that is not up yet, or a
+90 seconds, on disk too (or goes back to no firewall, after a first apply). On a large inventory, keep each batch
+small enough to get back to a host within those 90 seconds; a run that does not says so and fails. That covers a wrong address in `baseline_ssh_from`, a VPN that is not up yet, or a
 typo. sshd's own settings are checked with `sshd -t` before they are used.
 
 ## Options
@@ -100,8 +104,9 @@ typo. sshd's own settings are checked with `sshd -t` before they are used.
 | `baseline_ssh_users`     | `[]`     | Other accounts that log in with SSH, such as a backup store's.                      |
 | `baseline_firewall_open` | `[]`     | The ports this host opens: `port` (`443`, `9000-9100`), `proto` (`tcp`), `from`.    |
 
-In a `from` list (and in `baseline_ssh_from`), an IPv4 or IPv6 address or network matches the source. Anything else
-is an interface name, matched even when the interface appears after boot, as a VPN's does.
+In a `from` list (and in `baseline_ssh_from`), an IPv4 or IPv6 address or network matches the source, and an
+interface name (`wg0`, `eth0.100`, `br-*`) matches where traffic comes in, even an interface that appears after boot,
+as a VPN's does. Anything else, such as a host name, is refused.
 
 ## Recipes
 
@@ -189,6 +194,8 @@ running replaced code (that last one needs needrestart, which this role installs
   `baseline-firewall.service`, and stopping it removes only its own table.
 - **Firewall log:** dropped inbound connections are logged to the kernel log as `baseline-drop:`, at most about one
   per second. Accepted connections are not logged; web traffic is the proxy's to log.
+- **IPv6 in Docker's routed mode** (a network with `gateway_mode_ipv6=routed`, no address translation) reaches
+  containers without passing the published-port check; Docker's own rules decide there.
 - **Bridges with a custom name** (Docker's `com.docker.network.bridge.name`) are not recognised as Docker's.
   Containers on them reach a published port of another network only if it is declared.
 - **A cloud image's user** (such as `debian`) keeps its account and home, but it cannot log in with SSH, and the
@@ -208,14 +215,14 @@ bin/setup                   # the pinned tools in .venv, and the collections
 ```
 
 Molecule boots Debian 12 and 13 containers with systemd, then reaches them over real SSH through an "operator"
-container, the way an admin would. The first converge connects as root, later runs connect as an admin. The tests
-cover:
+container, the way an admin would. The first run connects as root on one host and as the cloud image's user on the
+other, as a provider leaves them; later runs connect as an admin. The tests cover:
 - logins that must be refused;
 - ports declared and not, from the operator and from a "stranger";
 - ports published by Docker;
 - a reboot;
-- the rollback of rules that lock Ansible out;
-- a drift check;
+- the rollback of rules that lock Ansible out, on a first apply and on a later one;
+- drift checks, clean and with the firewall stopped by hand;
 - an SSH port move.
 
 To run it on rootless Podman, which cannot run Docker inside, use

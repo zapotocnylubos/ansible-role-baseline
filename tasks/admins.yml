@@ -25,7 +25,6 @@
     path: "~{{ item.name }}/.ssh"
     state: directory
     owner: "{{ item.name }}"
-    group: "{{ item.name }}"
     mode: "0700"
   loop: "{{ baseline_admins }}"
   loop_control:
@@ -37,7 +36,6 @@
     content: "{{ item['keys'] | join('\n') }}\n"
     dest: "~{{ item.name }}/.ssh/authorized_keys"
     owner: "{{ item.name }}"
-    group: "{{ item.name }}"
     mode: "0600"
   loop: "{{ baseline_admins }}"
   loop_control:
@@ -56,11 +54,13 @@
   ansible.builtin.getent:
     database: group
     key: baseline-admins
+    # On a fresh host, in check mode, the group does not exist yet.
+    fail_key: false
 
 - name: Lock out the admins no longer listed
   ansible.builtin.include_tasks: remove_admin.yml
   loop: >-
-    {{ (ansible_facts.getent_group['baseline-admins'][2] | default('', true)).split(',')
+    {{ ((ansible_facts.getent_group['baseline-admins'] | default([], true))[2] | default('', true)).split(',')
        | select | difference(_baseline_admin_names) }}
   loop_control:
     loop_var: baseline_former

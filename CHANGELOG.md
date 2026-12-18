@@ -9,5 +9,5 @@
   an automatic rollback when Ansible cannot connect through it.
 - Unattended security updates without reboots; needrestart restarts services, Docker and containerd wait.
 - UTC, time sync, a persistent journal capped at 1 GB, and a metric of each user's last interactive SSH login.
-- Molecule tests on Debian 12 and 13 over real SSH: bootstrap as root, refused logins, firewall sources, Docker's
-  published ports, a reboot, the rollback, a drift check and an SSH port move.
+- Molecule tests on Debian 12 and 13 over real SSH: bootstrap as root and as a cloud image's user, refused logins,
+  firewall sources, Docker's published ports, a reboot, rollbacks, drift checks and an SSH port move.

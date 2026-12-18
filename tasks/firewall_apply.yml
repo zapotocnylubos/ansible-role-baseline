@@ -1,0 +1,22 @@
+---
+- name: Clear a rollback left from an earlier run # noqa: command-instead-of-module
+  ansible.builtin.shell: >-
+    systemctl stop baseline-firewall-rollback.timer baseline-firewall-rollback.service 2>/dev/null;
+    systemctl reset-failed baseline-firewall-rollback.timer baseline-firewall-rollback.service 2>/dev/null;
+    true
+  changed_when: false
+
+- name: Arm the rollback
+  ansible.builtin.command: >-
+    systemd-run --unit=baseline-firewall-rollback --on-active=90 --timer-property=AccuracySec=1s
+    {{ _baseline_lib }}/firewall rollback
+  changed_when: true
+  when: _baseline_over_ssh | bool
+
+- name: Load the rules
+  ansible.builtin.command: "{{ _baseline_lib }}/firewall apply"
+  changed_when: true
+
+- name: Confirm the rules over a fresh connection
+  ansible.builtin.include_tasks: firewall_confirm.yml
+  when: _baseline_over_ssh | bool

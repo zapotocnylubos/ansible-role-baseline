@@ -27,7 +27,36 @@
     quiet: true
   when: baseline_sshd_effective is not skipped
 
-# Keys a cloud image left for root, and the sudo it gave its own user, are not the admins'.
+# sshd is restarted whenever the configuration it last started with differs from the file, not only when this run
+# wrote the file: a run that failed in between must not leave the old configuration running unnoticed.
+- name: Compare the configuration with the one sshd runs
+  ansible.builtin.command: cmp --silent /etc/ssh/sshd_config.d/00-baseline.conf /etc/baseline/sshd.applied
+  register: baseline_sshd_cmp
+  changed_when: baseline_sshd_cmp.rc != 0
+  failed_when: false
+  check_mode: false
+
+# Last, so a first run connected as root finishes; sessions already open survive the restart.
+- name: Restart sshd
+  ansible.builtin.systemd_service:
+    name: ssh.service
+    enabled: true
+    state: "{{ 'restarted' if baseline_sshd_cmp.rc != 0 else 'started' }}"
+  when: not ansible_check_mode
+
+- name: Remember the configuration sshd runs
+  ansible.builtin.copy:
+    src: /etc/ssh/sshd_config.d/00-baseline.conf
+    dest: /etc/baseline/sshd.applied
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0644"
+  when: not ansible_check_mode
+
+# Keys a cloud image left for root, and the sudo it gave its own user, are not the admins'. They go on the first run
+# connected as an admin: a run connected as root or the cloud image's user still needs them to finish, and so does
+# anything later in the same play.
 - name: Remove root's keys and the cloud image's sudo rule
   ansible.builtin.file:
     path: "{{ item }}"
@@ -35,21 +64,12 @@
   loop:
     - /root/.ssh/authorized_keys
     - /etc/sudoers.d/90-cloud-init-users
-
-# Last, so a first run connected as root finishes; sessions already open survive the restart.
-- name: Restart sshd
-  ansible.builtin.systemd_service:
-    name: ssh.service
-    enabled: true
-    state: "{{ 'restarted' if baseline_sshd_config is changed else 'started' }}"
-  when: not ansible_check_mode
+  when: not _baseline_bootstrapping | bool
 
 - name: Say how to connect from now on
   ansible.builtin.debug:
     msg: >-
-      This run connected as {{ ansible_user }}, who can no longer log in with SSH. Connect as one of
-      {{ _baseline_admin_names | join(', ') }} from now on.
-  when:
-    - _baseline_over_ssh | bool
-    - ansible_user is defined
-    - ansible_user not in _baseline_admin_names + baseline_ssh_users
+      This run connected as {{ _baseline_connected_as }}, who can no longer log in with SSH. Connect as one of
+      {{ _baseline_admin_names | join(', ') }} from now on; that run also removes the keys and sudo the cloud image
+      left behind.
+  when: _baseline_bootstrapping | bool

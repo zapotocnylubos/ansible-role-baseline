@@ -19,11 +19,12 @@ if [ -e "$out" ]; then
   done < "$out"
 fi
 
-# From where the last run stopped; the first run looks back 15 minutes, not through the whole journal. A login read
-# twice at the boundary changes nothing.
+# From a minute before where the last run stopped, for lines journald wrote late; the first run looks back 15
+# minutes, not through the whole journal. A login read twice changes nothing.
 now=$(date +%s)
 since=$((now - 900))
-[ -s "$state" ] && since=$(cat "$state")
+previous=$(cat "$state" 2>/dev/null || true)
+[[ $previous =~ ^[0-9]+$ ]] && since=$((previous - 60))
 entries=$(journalctl --quiet --no-pager --output=short-unix --since="@$since" --until="@$now" \
   --identifier=sshd --identifier=sshd-session)
 while read -r stamp _ _ rest; do
