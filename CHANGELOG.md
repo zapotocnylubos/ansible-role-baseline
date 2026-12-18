@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.3 (2026-12-18)
+
+- Docs: one wording for the size of a setup, from one server to a fleet.
+
 ## 1.0.2 (2026-12-18)
 
 - Docs: Docker upgrades and daemon settings with the docker role.

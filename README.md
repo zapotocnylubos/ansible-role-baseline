@@ -3,8 +3,7 @@
 [![CI](https://github.com/zapotocnylubos/ansible-role-baseline/actions/workflows/ci.yml/badge.svg)](https://github.com/zapotocnylubos/ansible-role-baseline/actions/workflows/ci.yml)
 
 The setup every Debian server gets before anything runs on it. It covers who can log in, what the internet can
-reach, how updates arrive, and how a hand-made login gets noticed. It suits a homelab of three machines as well as a
-company's servers.
+reach, how updates arrive, and how a hand-made login gets noticed. From one server to a fleet.
 
 ## What you get
 
@@ -45,7 +44,7 @@ The role leaves out the monitoring agent (that is the monitoring role), installi
 roles:
   - name: zapotocnylubos.baseline
     src: git+https://github.com/zapotocnylubos/ansible-role-baseline.git
-    version: v1.0.2
+    version: v1.0.3
 ```
 
 The role needs no collection.
