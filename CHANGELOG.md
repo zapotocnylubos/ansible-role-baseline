@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.2 (2026-12-18)
+
+- Docs: Docker upgrades and daemon settings with the docker role.
+
 ## 1.0.1 (2026-12-18)
 
 - Docs: the monitoring role's InteractiveLogin alert, and the ports to declare for the pangolin role.

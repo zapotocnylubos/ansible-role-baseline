@@ -45,7 +45,7 @@ The role leaves out the monitoring agent (that is the monitoring role), installi
 roles:
   - name: zapotocnylubos.baseline
     src: git+https://github.com/zapotocnylubos/ansible-role-baseline.git
-    version: v1.0.1
+    version: v1.0.2
 ```
 
 The role needs no collection.
@@ -190,10 +190,11 @@ running replaced code (that last one needs needrestart, which this role installs
 
 ## Good to know
 
-- **Docker's own upgrades** wait for you, whether they come from Debian (`docker.io`) or Docker's repository.
-  Upgrade them in a window: `apt-get install --only-upgrade docker-ce containerd.io`, or reboot for a new kernel.
-- **Container logs** are capped per service in each compose file (`logging.options.max-size`). This role does not
-  change Docker's daemon settings, since that would take effect only at Docker's next restart.
+- **Docker's own upgrades** wait for you, whether they come from Debian (`docker.io`) or Docker's repository. With
+  [`zapotocnylubos.docker`](https://github.com/zapotocnylubos/ansible-role-docker), raise its pins and apply in a window, with the stacks stopped. A new kernel waits for a planned
+  reboot.
+- **Container logs** are capped per service in each compose file (`logging.options.max-size`). Docker's daemon
+  settings are the docker role's, which also caps logs for containers that set none.
 - **Debian's `nftables.service`** is not used: stopping it flushes every table, Docker's too. The firewall is
   `baseline-firewall.service`, and stopping it removes only its own table.
 - **Firewall log:** dropped inbound connections are logged to the kernel log as `baseline-drop:`, at most about one
