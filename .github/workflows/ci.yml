@@ -43,7 +43,8 @@ jobs:
       - name: Log firewall drops from containers
         run: sudo sysctl --write net.netfilter.nf_log_all_netns=1
       - name: Run Molecule
-        run: molecule test
+        # Kept on failure, so the next step can show their journals; the runner is thrown away anyway.
+        run: molecule test --destroy never
       - name: Show the hosts' journals
         if: failure()
         run: |
