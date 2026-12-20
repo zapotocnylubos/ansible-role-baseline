@@ -33,5 +33,7 @@ scenario:
     - check
     - converge
     - idempotence
+    # Check mode again, on the converged host; verify.yml checks that it reports no drift.
+    - check
     - verify
     - destroy

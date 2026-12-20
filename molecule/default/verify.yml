@@ -211,13 +211,13 @@
         - name: Reach the declared published port from the stranger
           delegate_to: localhost
           become: false
-          ansible.builtin.command: "{{ container_cli }} exec baseline-stranger nc -z -w 3 {{ ansible_host }} 8080"
+          ansible.builtin.command: "{{ container_cli }} exec baseline-test-stranger nc -z -w 3 {{ ansible_host }} 8080"
           changed_when: false
 
         - name: Try the undeclared published port from the operator
           delegate_to: localhost
           become: false
-          ansible.builtin.command: "{{ container_cli }} exec baseline-operator nc -z -w 3 {{ ansible_host }} 8081"
+          ansible.builtin.command: "{{ container_cli }} exec baseline-test-operator nc -z -w 3 {{ ansible_host }} 8081"
           register: verify_8081
           changed_when: false
           failed_when: verify_8081.rc == 0
@@ -247,7 +247,7 @@
         - name: Reach the declared published port again
           delegate_to: localhost
           become: false
-          ansible.builtin.command: "{{ container_cli }} exec baseline-operator nc -z -w 3 {{ ansible_host }} 8080"
+          ansible.builtin.command: "{{ container_cli }} exec baseline-test-operator nc -z -w 3 {{ ansible_host }} 8080"
           register: verify_8080_again
           until: verify_8080_again.rc == 0
           retries: 10
@@ -257,7 +257,7 @@
         - name: Try the undeclared one again
           delegate_to: localhost
           become: false
-          ansible.builtin.command: "{{ container_cli }} exec baseline-operator nc -z -w 3 {{ ansible_host }} 8081"
+          ansible.builtin.command: "{{ container_cli }} exec baseline-test-operator nc -z -w 3 {{ ansible_host }} 8081"
           register: verify_8081_again
           changed_when: false
           failed_when: verify_8081_again.rc == 0
@@ -314,7 +314,7 @@
     - name: Reach the declared published port after the boot
       delegate_to: localhost
       become: false
-      ansible.builtin.command: "{{ container_cli }} exec baseline-operator nc -z -w 3 {{ ansible_host }} 8080"
+      ansible.builtin.command: "{{ container_cli }} exec baseline-test-operator nc -z -w 3 {{ ansible_host }} 8080"
       register: verify_8080_boot
       until: verify_8080_boot.rc == 0
       retries: 15
@@ -470,14 +470,14 @@
       delegate_to: localhost
       become: false
       ansible.builtin.command: >-
-        {{ container_cli }} exec baseline-operator ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5
+        {{ container_cli }} exec baseline-test-operator ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5
         -i /root/.ssh/id_alice -p 2222 alice@{{ ansible_host }} true
       changed_when: false
 
     - name: Try the old port
       delegate_to: localhost
       become: false
-      ansible.builtin.command: "{{ container_cli }} exec baseline-operator nc -z -w 3 {{ ansible_host }} 22"
+      ansible.builtin.command: "{{ container_cli }} exec baseline-test-operator nc -z -w 3 {{ ansible_host }} 22"
       register: verify_old_port
       changed_when: false
       failed_when: verify_old_port.rc == 0

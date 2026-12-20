@@ -224,10 +224,15 @@ bin/setup                   # the pinned tools in .venv, and the collections
 
 Molecule boots Debian 12 and 13 containers with systemd, then reaches them over real SSH through an "operator"
 container, the way an admin would. The first run connects as root on one host and as the cloud image's user on the
-other, as a provider leaves them; later runs connect as an admin. The tests cover:
-- logins that must be refused;
+other, as a provider leaves them; later runs connect as an admin. Check mode runs on the fresh hosts and on the
+converged ones. The tests cover:
+- the host's settings: time zone, journald, security updates only, Docker's packages left to you, needrestart, sshd;
+- a former admin locked and the keys and sudo rule a cloud image leaves removed;
+- logins that must be refused, passwords included, and the backup store's key still reaching its command;
 - ports declared and not, from the operator and from a "stranger";
-- ports published by Docker;
+- ports published by Docker, from outside and from a container, also after a firewall reload and a Docker restart;
+- dropped connections in the kernel log;
+- the login report, before and after a login to a shell;
 - a reboot;
 - the rollback of rules that lock Ansible out, on a first apply and on a later one;
 - drift checks, clean and with the firewall stopped by hand;

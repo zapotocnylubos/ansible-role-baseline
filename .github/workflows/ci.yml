@@ -47,6 +47,6 @@ jobs:
       - name: Show the hosts' journals
         if: failure()
         run: |
-          for host in baseline-trixie baseline-bookworm; do
+          for host in baseline-test-trixie baseline-test-bookworm; do
             docker exec "$host" journalctl --no-pager -n 200 || true
           done

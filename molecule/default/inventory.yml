@@ -17,7 +17,7 @@ all:
         ansible_user: "{{ 'alice' if molecule_bootstrapped else bootstrap_user }}"
         ansible_ssh_private_key_file: "{{ molecule_dir }}/id_{{ 'alice' if molecule_bootstrapped else bootstrap_key }}"
         ansible_ssh_common_args: >-
-          -o ProxyCommand="{{ container_cli }} exec -i baseline-operator nc %h %p"
+          -o ProxyCommand="{{ container_cli }} exec -i baseline-test-operator nc %h %p"
           -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no
         baseline_admins:
           - name: alice
@@ -40,18 +40,18 @@ all:
       hosts:
         trixie:
           ansible_host: 10.89.99.13
-          container_name: baseline-trixie
+          container_name: baseline-test-trixie
           bootstrap_user: root
           bootstrap_key: alice
-          molecule_image: docker.io/library/debian:13
+          molecule_image: debian:13
           with_docker: "{{ lookup('ansible.builtin.env', 'MOLECULE_NO_DOCKER') | length == 0 }}"
         bookworm:
           ansible_host: 10.89.99.12
-          container_name: baseline-bookworm
+          container_name: baseline-test-bookworm
           # Through the user and the sudo rule cloud-init leaves.
           bootstrap_user: debian
           bootstrap_key: cloud
-          molecule_image: docker.io/library/debian:12
+          molecule_image: debian:12
           with_docker: false
     helpers:
       vars:
@@ -59,11 +59,11 @@ all:
         ansible_host: "{{ container_name }}"
         # Explicit, since a task delegated here from a host under test would otherwise run as that host's admin.
         ansible_user: root
-        molecule_image: docker.io/library/debian:13
+        molecule_image: debian:13
       hosts:
         operator:
-          container_name: baseline-operator
+          container_name: baseline-test-operator
           container_ip: 10.89.99.10
         stranger:
-          container_name: baseline-stranger
+          container_name: baseline-test-stranger
           container_ip: 10.89.99.20
