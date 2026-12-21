@@ -45,7 +45,7 @@ The role leaves out the monitoring agent (that is the monitoring role), installi
 roles:
   - name: zapotocnylubos.baseline
     src: git+https://github.com/zapotocnylubos/ansible-role-baseline.git
-    version: v1.0.4
+    version: v1.0.5
 ```
 
 The role needs no collection.
@@ -89,10 +89,11 @@ run as an admin also removes root's keys and the sudo rule cloud-init gave the i
 still needed itself.
 
 Firewall rules are tested before they are kept: over SSH, new rules are applied, Ansible connects again, and only
-then are they confirmed. If the new connection fails, the run fails and the host puts its previous rules back after
-90 seconds, on disk too (or goes back to no firewall, after a first apply). On a large inventory, keep each batch
-small enough to get back to a host within those 90 seconds; a run that does not says so and fails. That covers a wrong address in `baseline_ssh_from`, a VPN that is not up yet, or a
-typo. sshd's own settings are checked with `sshd -t` before they are used.
+then are they confirmed. If the new connection fails, the run fails, saying what to check, and the host puts its
+previous rules back after 90 seconds, on disk too (or goes back to no firewall, after a first apply). That covers a
+wrong address in `baseline_ssh_from`, a VPN that is not up yet, or a typo. On a large inventory, keep each batch small
+enough to get back to a host within those 90 seconds; a run that does not says so and fails. sshd's own settings are
+checked with `sshd -t` before they are used.
 
 ## Options
 
@@ -210,6 +211,10 @@ running replaced code (that last one needs needrestart, which this role installs
   sudo rule cloud-init gave it is removed.
 - **Interactive logins** are read from sshd's log, which the role sets to `VERBOSE`. That level also records which
   key each login used.
+- **After an InteractiveLogin alert**, see who it was, from where and with which key:
+  `sudo journalctl -t sshd -t sshd-session --since -1h --grep 'Accepted publickey|session: shell'`. The key's
+  `SHA256:` fingerprint is the one `ssh-keygen -lf` prints for its public key. For a login nobody accounts for, take
+  the key out of `baseline_admins` and apply; taking the person out also ends their sessions.
 - **The way in when the network is down** is your provider's or hypervisor's console. The admins have no password,
   so set a root password there, kept in your vault, if the console asks for one.
 
@@ -226,17 +231,21 @@ Molecule boots Debian 12 and 13 containers with systemd, then reaches them over 
 container, the way an admin would. The first run connects as root on one host and as the cloud image's user on the
 other, as a provider leaves them; later runs connect as an admin. Check mode runs on the fresh hosts and on the
 converged ones. The tests cover:
-- the host's settings: time zone, journald, security updates only, Docker's packages left to you, needrestart, sshd;
-- a former admin locked and the keys and sudo rule a cloud image leaves removed;
+- the host's settings: time zone, journald, sshd, security updates only with their timers running, Docker's packages
+  left to you, needrestart set to restart services on its own but not Docker or containerd;
+- a former admin locked, their open session ended, and the keys and sudo rule a cloud image leaves removed;
 - logins that must be refused, passwords included, and the backup store's key still reaching its command;
 - ports declared and not, from the operator and from a "stranger";
 - ports published by Docker, from outside and from a container, also after a firewall reload and a Docker restart;
 - dropped connections in the kernel log;
-- the login report, before and after a login to a shell;
+- the login report, written by its timer before and after a login to a shell, again each minute, and after a reboot;
+  and the command above that finds the login in sshd's log;
 - a reboot;
-- the rollback of rules that lock Ansible out, on a first apply and on a later one;
+- the rollback of rules that lock Ansible out, on a first apply and on a later one, and the run's message saying what
+  to check;
 - drift checks, clean and with the firewall stopped by hand;
-- an SSH port move.
+- an SSH port move;
+- at the end, sshd, the firewall and the login report still running, none of them restarted or failed.
 
 To run it on rootless Podman, which cannot run Docker inside, use
 `CONTAINER_CLI=podman HELPER_CONNECTION=containers.podman.podman MOLECULE_NO_DOCKER=1`. CI runs the full set on every

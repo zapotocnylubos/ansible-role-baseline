@@ -22,12 +22,13 @@
   hosts: helpers
   gather_facts: false
   tasks:
-    - name: Install the SSH client and network tools
+    - name: Install the SSH client, network tools and pgrep
       ansible.builtin.apt:
         name:
           - openssh-client
           - netcat-openbsd
           - curl
+          - procps
         state: present
 
     - name: Give each its key
@@ -168,3 +169,22 @@
             - 8080
             - 8081
           changed_when: true
+
+# The former admin is still logged in when the first apply removes them: a session it must end.
+- name: Log in as the former admin, and stay
+  hosts: operator
+  gather_facts: false
+  vars:
+    targets: "{{ groups['hosts_under_test'] | map('extract', hostvars, 'ansible_host') | list }}"
+  tasks:
+    - name: Open a session as carol that lasts
+      ansible.builtin.shell: >-
+        ssh -f -n -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5
+        -o ServerAliveInterval=5 -i /root/.ssh/id_carol carol@{{ item }} sleep infinity >/dev/null 2>&1
+      loop: "{{ targets }}"
+      changed_when: true
+
+    - name: Check that each session is open
+      ansible.builtin.command: pgrep --full --count 'carol@{{ item }} sleep infinity'
+      loop: "{{ targets }}"
+      changed_when: false

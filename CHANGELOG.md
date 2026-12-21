@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.5 (2026-12-21)
+
+- A run that cannot connect again through new firewall rules now fails with a message that the rules roll back within
+  90 seconds and what to check (`baseline_ssh_from`, the VPN, `baseline_ssh_port`), instead of a bare timeout.
+  Nothing else changes on a running host.
+- Docs: what to do after an InteractiveLogin alert.
+- Tests: the login report's timer seen writing it each minute, also after a reboot; a removed admin's open session
+  ended; needrestart's restart mode and the update timers checked; the role's services still up at the end.
+
 ## 1.0.4 (2026-12-18)
 
 - Docs: the VPN examples use the headscale role's `tailscale0`, with the order of steps to narrow SSH to it.

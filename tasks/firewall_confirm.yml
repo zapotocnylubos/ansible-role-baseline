@@ -2,9 +2,20 @@
 - name: Drop the connection to Ansible
   ansible.builtin.meta: reset_connection
 
-- name: Connect again through the new rules
-  ansible.builtin.wait_for_connection:
-    timeout: 30
+- name: Connect again, or say what to check
+  block:
+    - name: Connect again through the new rules
+      ansible.builtin.wait_for_connection:
+        timeout: 30
+  rescue:
+    - name: Fail with the way back
+      ansible.builtin.fail:
+        msg: >-
+          Ansible could not connect again through the new firewall rules, so they roll back by themselves within 90
+          seconds of being loaded, on disk too (or the host goes back to no firewall, after a first apply). Wait for
+          that, then check that baseline_ssh_from names where this run connects from (its address or network as the
+          host sees it, or the VPN's interface, with the VPN up on both ends) and that baseline_ssh_port is the port
+          Ansible connects on.
 
 - name: Disarm the rollback # noqa: command-instead-of-module
   ansible.builtin.command: systemctl stop baseline-firewall-rollback.timer

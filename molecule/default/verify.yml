@@ -32,6 +32,40 @@
       register: verify_needrestart
       changed_when: false
 
+    # needrestart reads its settings as Perl, conf.d included; this reads them the same way and asks what it does
+    # with each service after an update.
+    - name: Read what needrestart does after an update
+      ansible.builtin.command:
+        argv:
+          - perl
+          - -e
+          - >-
+            our %nrconf; do '/etc/needrestart/needrestart.conf'; die $@ if $@;
+            print "restart=$nrconf{restart}\n";
+            for my $unit (qw(docker.service containerd.service)) {
+            my $restart = 1;
+            for my $re (keys %{$nrconf{override_rc}}) { if ($unit =~ /$re/) { $restart = $nrconf{override_rc}{$re}; last } }
+            print "$unit=$restart\n" }
+      register: verify_needrestart_conf
+      changed_when: false
+
+    - name: Read the update timers # noqa: command-instead-of-module
+      ansible.builtin.command: systemctl is-enabled apt-daily.timer apt-daily-upgrade.timer
+      register: verify_update_timers_enabled
+      changed_when: false
+
+    - name: Read whether the update timers run # noqa: command-instead-of-module
+      ansible.builtin.command: systemctl is-active apt-daily.timer apt-daily-upgrade.timer
+      register: verify_update_timers_active
+      changed_when: false
+
+    # A former admin's shell, opened from the operator in prepare.yml before the first apply, is gone.
+    - name: Look for the former admin's processes
+      ansible.builtin.command: pgrep --uid carol --list-full
+      register: verify_carol_processes
+      changed_when: false
+      failed_when: verify_carol_processes.rc != 1
+
     - name: Read the former admin's account
       ansible.builtin.command: passwd --status carol
       register: verify_carol
@@ -73,6 +107,11 @@
             is search('Allowed origins are: origin=Debian,codename=[a-z]+-security,label=Debian-Security\n')
           - >-
             (verify_uu.stderr ~ verify_uu.stdout) is search('Initial blacklist: docker containerd runc\n')
+          - verify_update_timers_enabled.stdout_lines == ['enabled', 'enabled']
+          - verify_update_timers_active.stdout_lines == ['active', 'active']
+          # Services running replaced code restart on their own; Docker and containerd wait.
+          - verify_needrestart.stdout is search('NEEDRESTART-VER:')
+          - verify_needrestart_conf.stdout_lines == ['restart=a', 'docker.service=0', 'containerd.service=0']
           - verify_apt.stdout is search('Automatic-Reboot "false"')
           - verify_apt.stdout is not search('label=Debian";')
           - verify_carol.stdout.split()[1] == 'L'
@@ -98,6 +137,7 @@
   hosts: operator
   gather_facts: false
   vars:
+    report: /var/lib/monitoring/textfile/baseline-logins.prom
     ssh: ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5
     targets: "{{ groups['hosts_under_test'] | map('extract', hostvars, 'ansible_host') | list }}"
   tasks:
@@ -118,6 +158,13 @@
       register: verify_refused
       changed_when: false
       failed_when: verify_refused.rc != 255
+
+    - name: Look for the former admin's session, opened in prepare.yml
+      ansible.builtin.command: pgrep --full 'carol@{{ item }} sleep infinity'
+      loop: "{{ targets }}"
+      register: verify_carol_session
+      changed_when: false
+      failed_when: verify_carol_session.rc != 1
 
     - name: Try a password
       ansible.builtin.command: >-
@@ -148,16 +195,15 @@
       changed_when: false
       failed_when: verify_closed.rc == 0
 
-    # Ansible has connected as alice all along, and none of it was an interactive login.
-    - name: Run the login report
-      ansible.builtin.command: "{{ ssh }} -i /root/.ssh/id_bob bob@{{ item }} sudo systemctl start baseline-logins.service"
-      loop: "{{ targets }}"
-      changed_when: false
-
+    # Ansible has connected as alice all along, and none of it was an interactive login. Nothing starts the report by
+    # hand: its timer writes it once a minute, which is what the monitoring agent reads.
     - name: Read the login report
-      ansible.builtin.command: "{{ ssh }} -i /root/.ssh/id_bob bob@{{ item }} cat /var/lib/monitoring/textfile/baseline-logins.prom"
+      ansible.builtin.command: "{{ ssh }} -i /root/.ssh/id_bob bob@{{ item }} cat {{ report }}"
       loop: "{{ targets }}"
       register: verify_logins_before
+      until: verify_logins_before.rc == 0
+      retries: 45
+      delay: 2
       changed_when: false
 
     - name: Log in to a shell as alice
@@ -167,15 +213,57 @@
       loop: "{{ targets }}"
       changed_when: false
 
-    - name: Run the login report again
-      ansible.builtin.command: "{{ ssh }} -i /root/.ssh/id_bob bob@{{ item }} sudo systemctl start baseline-logins.service"
+    - name: Wait for the report to show the login
+      ansible.builtin.command: "{{ ssh }} -i /root/.ssh/id_bob bob@{{ item }} cat {{ report }}"
       loop: "{{ targets }}"
+      register: verify_logins_after
+      until: verify_logins_after.stdout is search('user="alice"')
+      retries: 45
+      delay: 3
+      changed_when: false
+
+    # The timer keeps going: the report is written again, twice, each time a minute later.
+    - name: Read when the report was written
+      ansible.builtin.command: "{{ ssh }} -i /root/.ssh/id_bob bob@{{ item }} stat -c %Y {{ report }}"
+      loop: "{{ targets }}"
+      register: verify_logins_written
+      changed_when: false
+
+    - name: Wait for the report to be written again
+      ansible.builtin.command: "{{ ssh }} -i /root/.ssh/id_bob bob@{{ item }} stat -c %Y {{ report }}"
+      loop: "{{ targets }}"
+      loop_control:
+        index_var: verify_index
+      register: verify_logins_rewritten
+      until: verify_logins_rewritten.stdout | int > verify_logins_written.results[verify_index].stdout | int
+      retries: 45
+      delay: 2
+      changed_when: false
+
+    - name: Wait for the report to be written a third time
+      ansible.builtin.command: "{{ ssh }} -i /root/.ssh/id_bob bob@{{ item }} stat -c %Y {{ report }}"
+      loop: "{{ targets }}"
+      loop_control:
+        index_var: verify_index
+      register: verify_logins_rewritten_again
+      until: verify_logins_rewritten_again.stdout | int > verify_logins_rewritten.results[verify_index].stdout | int
+      retries: 45
+      delay: 2
       changed_when: false
 
     - name: Read the login report again
-      ansible.builtin.command: "{{ ssh }} -i /root/.ssh/id_bob bob@{{ item }} cat /var/lib/monitoring/textfile/baseline-logins.prom"
+      ansible.builtin.command: "{{ ssh }} -i /root/.ssh/id_bob bob@{{ item }} cat {{ report }}"
       loop: "{{ targets }}"
-      register: verify_logins_after
+      register: verify_logins_kept
+      changed_when: false
+
+    # The README's command for what to do after an InteractiveLogin alert: who it was, from where, with which key.
+    - name: Read sshd's log the way the README says
+      ansible.builtin.command: >-
+        {{ ssh }} -i /root/.ssh/id_bob bob@{{ item }}
+        "sudo journalctl -t sshd -t sshd-session --since -1h --grep 'Accepted publickey|session: shell'"
+      loop: "{{ targets }}"
+      register: verify_logins_journal
       changed_when: false
 
     - name: Check the login report
@@ -185,6 +273,14 @@
           - verify_logins_after.results | map(attribute='stdout')
               | select('search', 'host_interactive_login_last_timestamp_seconds\{user="alice"\} [0-9]{10}\n?$') | list | length == 2
           - verify_logins_after.results | map(attribute='stdout') | select('search', 'bob') | list | length == 0
+          - verify_logins_kept.results | map(attribute='stdout') | list == verify_logins_after.results | map(attribute='stdout') | list
+          - >-
+            verify_logins_journal.results | map(attribute='stdout')
+            | select('search', 'Starting session: shell on \S+ for alice from 10\.89\.99\.10 ') | list | length == 2
+          - >-
+            verify_logins_journal.results | map(attribute='stdout')
+            | select('search', 'Accepted publickey for alice from 10\.89\.99\.10 port [0-9]+ ssh2: ED25519 SHA256:')
+            | list | length == 2
         quiet: true
 
 - name: Verify the firewall from a stranger
@@ -322,6 +418,40 @@
       changed_when: false
       when: with_docker | bool
 
+    # Nobody logs in or starts anything after the boot: the timer writes the report again on its own, twice, and the
+    # login before the boot is still in it.
+    - name: Read when the report was last written
+      ansible.builtin.stat:
+        path: /var/lib/monitoring/textfile/baseline-logins.prom
+      register: verify_report_boot
+
+    - name: Wait for the report to be written after the boot
+      ansible.builtin.stat:
+        path: /var/lib/monitoring/textfile/baseline-logins.prom
+      register: verify_report_boot_written
+      until: verify_report_boot_written.stat.mtime > verify_report_boot.stat.mtime
+      retries: 60
+      delay: 2
+
+    - name: Wait for the report to be written again after the boot
+      ansible.builtin.stat:
+        path: /var/lib/monitoring/textfile/baseline-logins.prom
+      register: verify_report_boot_rewritten
+      until: verify_report_boot_rewritten.stat.mtime > verify_report_boot_written.stat.mtime
+      retries: 45
+      delay: 2
+
+    - name: Read the report after the boot
+      ansible.builtin.command: cat /var/lib/monitoring/textfile/baseline-logins.prom
+      register: verify_report_boot_content
+      changed_when: false
+
+    - name: Check that the login is still reported
+      ansible.builtin.assert:
+        that:
+          - verify_report_boot_content.stdout is search('host_interactive_login_last_timestamp_seconds\{user="alice"\} [0-9]{10}')
+        quiet: true
+
 - name: Verify drift detection, the rollback and an SSH port move
   hosts: bookworm
   gather_facts: false
@@ -386,6 +516,7 @@
       failed_when: >-
         verify_first_lockout.rc == 0
         or verify_first_lockout.stdout is not search('Connect again through the new rules')
+        or (verify_first_lockout.stdout ~ verify_first_lockout.stderr) is not search('they roll back by themselves within 90 seconds')
 
     - name: Wait for the first rollback
       ansible.builtin.wait_for_connection:
@@ -425,6 +556,7 @@
       failed_when: >-
         verify_lockout.rc == 0
         or verify_lockout.stdout is not search('Connect again through the new rules')
+        or (verify_lockout.stdout ~ verify_lockout.stderr) is not search('they roll back by themselves within 90 seconds')
         or verify_lockout.stdout is search('Disarm the rollback')
 
     - name: Wait for the rollback
@@ -481,3 +613,32 @@
       register: verify_old_port
       changed_when: false
       failed_when: verify_old_port.rc == 0
+
+# Last, after everything above: what the role keeps running is still up, and nothing of it restarted on its own.
+- name: Verify that the role's services still run
+  hosts: hosts_under_test
+  become: true
+  gather_facts: false
+  vars:
+    # The port move above left bookworm's sshd on 2222.
+    ansible_port: "{{ 2222 if inventory_hostname == 'bookworm' else 22 }}"
+  tasks:
+    - name: Read the services' state
+      ansible.builtin.shell: >-
+        for unit in ssh.service baseline-firewall.service baseline-logins.timer baseline-logins.service; do
+        echo "$unit $(systemctl show -P ActiveState $unit) $(systemctl show -P NRestarts $unit) $(systemctl show -P Result $unit)";
+        done
+      register: verify_services
+      changed_when: false
+
+    # A timer has no restart counter; the report's service is a oneshot the timer starts, so inactive between runs, or
+    # running at that moment.
+    - name: Check that each is up, has not restarted and has not failed
+      ansible.builtin.assert:
+        that:
+          - verify_services.stdout_lines[0] == 'ssh.service active 0 success'
+          - verify_services.stdout_lines[1] == 'baseline-firewall.service active 0 success'
+          - verify_services.stdout_lines[2] == 'baseline-logins.timer active  success'
+          - verify_services.stdout_lines[3] is match('baseline-logins.service (inactive|activating) 0 success$')
+        fail_msg: "{{ verify_services.stdout_lines }}"
+        quiet: true
